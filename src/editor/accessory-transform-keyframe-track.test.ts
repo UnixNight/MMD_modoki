@@ -19,6 +19,24 @@ const base = {
 };
 
 describe("accessory transform keyframe track", () => {
+    it("fades opacity independently of stepped visibility and keeps it across native saves", () => {
+        let track = createAccessoryTransformKeyframeTrack({ ...base, opacity: 0.75 });
+        track = upsertAccessoryTransformKeyframe(track, 550, { ...base, opacity: 1 });
+        track = upsertAccessoryTransformKeyframe(track, 680, { ...base, opacity: 0 });
+        track = upsertAccessoryTransformKeyframe(track, 710, { ...base, opacity: 0.5, visible: false });
+        const saved = serializeAccessoryTransformKeyframeTrack(track);
+        const restored = deserializeAccessoryTransformKeyframeTrack(saved, base);
+        for (const candidate of [track, restored]) {
+            const at = (frame: number) => evaluateAccessoryTransformKeyframeTrack(candidate, frame);
+            expect(at(0).opacity).toBe(0.75);
+            expect(at(550).opacity).toBe(1);
+            expect(at(615)).toMatchObject({ opacity: 0.5, visible: true });
+            expect(at(680)).toMatchObject({ opacity: 0, visible: true });
+            expect(at(695)).toMatchObject({ opacity: 0.25, visible: true });
+            expect(at(710)).toMatchObject({ opacity: 0.5, visible: false });
+        }
+    });
+
     it("steps visibility at the exact key and preserves the pre-key value across saving", () => {
         let track = createAccessoryTransformKeyframeTrack({ ...base, visible: false });
         track = upsertAccessoryTransformKeyframe(track, 10, { ...base, visible: true });

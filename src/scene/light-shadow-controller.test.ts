@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
     applyLightColorTemperature,
+    applyToonShadowInfluenceToMeshes,
     createCsmDepthBoundsCameraObserver,
     getSerializedLightDirection,
     getDirectionalShadowProjectionDepthRange,
@@ -22,6 +23,10 @@ import {
     withPerFrameCsmDepthBounds,
 } from "./light-shadow-controller";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
+import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { Scene } from "@babylonjs/core/scene";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { MmdStandardMaterial } from "babylon-mmd/esm/Loader/mmdStandardMaterial";
 import { Matrix } from "@babylonjs/core/Maths/math.vector";
 import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
 import { CascadedShadowGenerator } from "@babylonjs/core/Lights/Shadows/cascadedShadowGenerator";
@@ -137,6 +142,52 @@ describe("shadow projection range", () => {
 });
 
 describe("directional light intensity", () => {
+    it("updates animated PMM tint on the installed material without forcing a shader rebuild", () => {
+        const engine = new NullEngine();
+        try {
+            const scene = new Scene(engine);
+            const mesh = new Mesh("model", scene);
+            const material = new MmdStandardMaterial("toon", scene);
+            mesh.material = material;
+            const host = {
+                pmmLighting: true, lightColorScaleValue: Color3.White(), shadowGroundColorValue: Color3.Black(),
+                lightFlatStrengthValue: 0, toonShadowInfluenceValue: 1, markMaterialShaderDirty: vi.fn(),
+            };
+            const apply = () => applyToonShadowInfluenceToMeshes(
+                host as unknown as Parameters<typeof applyToonShadowInfluenceToMeshes>[0], [mesh]);
+            apply();
+            host.lightColorScaleValue.r = 0.25;
+            apply();
+            expect(material.toonTextureMultiplicativeColor.r).toBe(0.125);
+            expect(host.markMaterialShaderDirty).not.toHaveBeenCalled();
+            host.pmmLighting = false;
+            apply();
+            expect(host.markMaterialShaderDirty).toHaveBeenCalledWith(material);
+        } finally {
+            engine.dispose();
+        }
+    });
+
+    it("keeps PMM ambient separate and restores native lighting after a project switch", () => {
+        const host = {
+            ...createHost(), pmmLighting: true,
+            scene: { ambientColor: new Color3(0.5, 0.5, 0.5) }, sceneModels: [],
+            dirLight: { ...createHost().dirLight, diffuse: Color3.White(), specular: Color3.Black() },
+            hemiLight: { groundColor: Color3.Black() }, shadowGroundColorValue: Color3.Black(),
+            lightColorTemperatureKelvin: 6500, lightColorScaleValue: Color3.White(),
+        };
+        const typedHost = host as unknown as Parameters<typeof setLightColor>[0];
+        setLightColor(typedHost, 0, 20 / 127.5, 65 / 127.5);
+        expect(host.scene.ambientColor).toEqual(Color3.White());
+        expect(host.dirLight.specular).toEqual(host.dirLight.diffuse);
+        expect(host.dirLight.diffuse.r).toBe(0);
+        expect(host.dirLight.diffuse.g).toBeCloseTo(20 / 255);
+        host.pmmLighting = false;
+        setLightColor(typedHost, 1, 1, 1);
+        expect(host.scene.ambientColor.r).toBe(0.5);
+        expect(host.dirLight.specular).toEqual(Color3.Black());
+    });
+
     it("uses the MMD-oriented 200 percent upper bound", () => {
         const host = createHost();
 

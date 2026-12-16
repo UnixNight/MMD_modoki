@@ -68,6 +68,8 @@ test("open a PMM, edit its motion, and reopen the native save without overwritin
         expect(await readFile(source)).toEqual(Buffer.from(bytes));
         const saved = JSON.parse(await readFile(native, "utf8"));
         expect(saved.format).toBe("mmd_modoki_project");
+        expect(saved.lighting.pmmLighting).toBe(true);
+        expect(saved.lighting).toMatchObject({ x: 0, y: -1, z: 0 });
         expect(saved.output).toMatchObject({ width: 1280, height: 720, frameRangeMode: "custom", endFrame: 30 });
         expect(saved.keyframes.modelAnimations[0].animation.morphTracks).toContainEqual(
             expect.objectContaining({ name: "表情テスト" }),
@@ -77,6 +79,7 @@ test("open a PMM, edit its motion, and reopen the native save without overwritin
         await expect(frame).toHaveValue("0");
         await open(native);
         await expect(status).toContainText("Project loaded");
+        expect(await page.evaluate(() => window.mmdModokiE2e.exportProjectState().lighting.pmmLighting)).toBe(true);
         await expect(frame).toHaveValue("12");
         await selection.selectOption("0");
         await selectCenterBone(page);

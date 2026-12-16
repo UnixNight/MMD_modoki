@@ -4,6 +4,7 @@ import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
 import { CascadedShadowGenerator } from "@babylonjs/core/Lights/Shadows/cascadedShadowGenerator";
+import { MmdStandardMaterial } from "babylon-mmd/esm/Loader/mmdStandardMaterial";
 import { createDirectionalShadowGenerator, updateCascadedShadowMapForPenumbra } from "./directional-shadow-map";
 import { configureThinTranslucencyShadow } from "../render/thin-translucency-shadow";
 import { releaseWebGpuEffects } from "../render/material-effect-invalidation";
@@ -67,6 +68,7 @@ type LightShadowHost = {
     shadowEnabled: boolean;
     lightColorTemperatureKelvin: number;
     lightColorScaleValue: Color3;
+    pmmLighting?: boolean;
     lightFlatStrengthValue: number;
     lightFlatColorInfluenceValue: number;
     toonShadowInfluenceValue: number;
@@ -701,9 +703,11 @@ export function applyToonShadowInfluenceToAllModels(host: LightShadowHost): void
 export function applyToonShadowInfluenceToMeshes(host: LightShadowHost, meshes: Mesh[]): void {
     const materials = collectMaterials(meshes);
 
-    const lightTintR = clampLightColorScale(host.lightColorScaleValue.r);
-    const lightTintG = clampLightColorScale(host.lightColorScaleValue.g);
-    const lightTintB = clampLightColorScale(host.lightColorScaleValue.b);
+    // PMM sliders describe the full 0..255 light range, with no overbright pass.
+    const tintScale = host.pmmLighting ? 0.5 : 1;
+    const lightTintR = clampLightColorScale(host.lightColorScaleValue.r) * tintScale;
+    const lightTintG = clampLightColorScale(host.lightColorScaleValue.g) * tintScale;
+    const lightTintB = clampLightColorScale(host.lightColorScaleValue.b) * tintScale;
     const lightFlatStrength = clamp01(host.lightFlatStrengthValue);
     const shadowR = clamp01(host.shadowGroundColorValue.r);
     const shadowG = clamp01(host.shadowGroundColorValue.g);
@@ -752,7 +756,11 @@ export function applyToonShadowInfluenceToMeshes(host: LightShadowHost, meshes: 
             }
         }
 
-        host.markMaterialShaderDirty(mat);
+        // babylon-mmd's color getters enable the plugin define on first use.
+        // Subsequent RGB changes only need the uniforms uploaded at bind time.
+        if (!host.pmmLighting || !(mat instanceof MmdStandardMaterial) || mat.isFrozen) {
+            host.markMaterialShaderDirty(mat);
+        }
     }
 }
 
@@ -859,10 +867,12 @@ export function applyLightColorTemperature(host: LightShadowHost): void {
     // the next-import preference; mixed material pipelines are not handled here.
     const pipeline = host.getMmdMaterialPipelinePreset?.() ?? host.sceneModels[0]?.materialPipeline;
     const maximum = pipeline === "pbr-standard" ? 2 : 1;
+    const pmm = host.pmmLighting && pipeline !== "pbr-standard";
+    const channel = (value: number) => Math.min(maximum, clampLightColorScale(value) * (pmm ? 0.5 : 1));
     const lightScale = new Color3(
-        Math.min(maximum, clampLightColorScale(host.lightColorScaleValue.r)),
-        Math.min(maximum, clampLightColorScale(host.lightColorScaleValue.g)),
-        Math.min(maximum, clampLightColorScale(host.lightColorScaleValue.b)),
+        channel(host.lightColorScaleValue.r),
+        channel(host.lightColorScaleValue.g),
+        channel(host.lightColorScaleValue.b),
     );
     const scaled = new Color3(
         color.r * lightScale.r,
@@ -871,7 +881,11 @@ export function applyLightColorTemperature(host: LightShadowHost): void {
     );
 
     host.dirLight.diffuse = scaled.clone();
-    host.dirLight.specular = new Color3(0, 0, 0);
+    host.dirLight.specular = pmm ? scaled.clone() : Color3.Black();
+    if (host.scene?.ambientColor) {
+        const ambient = pmm ? 1 : 0.5;
+        host.scene.ambientColor.set(ambient, ambient, ambient);
+    }
     host.hemiLight.groundColor = host.shadowGroundColorValue.clone();
     applyToonShadowInfluenceToAllModels(host);
 }

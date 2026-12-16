@@ -454,12 +454,14 @@ describe("exportProjectState", () => {
         expect(project.effects.dofFocusMode).toBe("person-auto");
     });
 
-    it("writes accessory visibility and shadow state", () => {
+    it("writes accessory visibility, PMM screen mode and shadow state", () => {
         const project = exportProjectState({
             ...createHost(),
             getLoadedAccessories: () => [{
                 index: 0,
                 path: "C:/accessories/stage.x",
+                pmmScreenCaptureMode: 2,
+                additiveBlend: true,
                 visible: false,
                 castsShadow: false,
             }],
@@ -471,6 +473,8 @@ describe("exportProjectState", () => {
 
         expect(project.accessories?.[0]).toMatchObject({
             path: "C:/accessories/stage.x",
+            pmmScreenCaptureMode: 2,
+            additiveBlend: true,
             visible: false,
             castsShadow: false,
             materialShaders: [{

@@ -12508,11 +12508,9 @@ export class UIController {
         switch (payload.kind) {
             case "accessory":
                 return {
-                    kind: "accessory",
+                    ...payload,
                     position: { ...payload.position },
                     rotationDeg: { ...payload.rotationDeg },
-                    scale: payload.scale,
-                    visible: payload.visible,
                 };
             case "camera":
                 return {
@@ -12525,10 +12523,7 @@ export class UIController {
                     distanceInterpolations: [...payload.distanceInterpolations],
                     fovs: [...payload.fovs],
                     fovInterpolations: [...payload.fovInterpolations],
-                    externalParent: {
-                        modelPath: payload.externalParent.modelPath,
-                        boneName: payload.externalParent.boneName,
-                    },
+                    externalParent: { ...payload.externalParent },
                 };
             case "movableBone":
                 return {

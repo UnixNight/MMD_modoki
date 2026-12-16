@@ -1461,7 +1461,7 @@ describe("importProjectState", () => {
         expect(host.setLightDirection).toHaveBeenLastCalledWith(-0.64, -0.65, -0.35);
     });
 
-    it("restores accessory visibility and shadow state", async () => {
+    it.each([undefined, 2] as const)("restores accessory visibility, shadows and screen mode %s", async mode => {
         const host = createHost();
         let loadedAccessoryCount = 0;
         const loadX = vi.fn(async () => {
@@ -1484,6 +1484,7 @@ describe("importProjectState", () => {
         const project = createProject({
             accessories: [{
                 path: "C:/accessories/stage.x",
+                pmmScreenCaptureMode: mode,
                 visible: false,
                 castsShadow: false,
                 materialShaders: [{
@@ -1495,7 +1496,9 @@ describe("importProjectState", () => {
 
         await importProjectState(host, project);
 
-        expect(loadX).toHaveBeenCalledWith("C:/accessories/stage.x");
+        expect(loadX.mock.calls).toEqual([mode
+            ? ["C:/accessories/stage.x", { screenCaptureMode: mode, additiveBlend: false }]
+            : ["C:/accessories/stage.x"]]);
         expect(setAccessoryVisibility).toHaveBeenCalledWith(0, false);
         expect(setAccessoryCastsShadow).toHaveBeenCalledWith(0, false);
         expect(applyAccessoryMaterialShaderStates).toHaveBeenCalledWith(

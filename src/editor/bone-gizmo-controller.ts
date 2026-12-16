@@ -197,6 +197,10 @@ function applyBoneGizmoProxyToRuntimeBone(host: BoneGizmoHost, runtimeBone: IMmd
 
 export function initializeBoneGizmoSystem(host: BoneGizmoHost): void {
     host.boneGizmoManager = new GizmoManager(host.scene, 1.8);
+    // Gizmos share the viewport camera, but neither overlay needs to render
+    // the camera's full scene-color/depth targets again (even when hidden).
+    host.boneGizmoManager.utilityLayer.utilityLayerScene.renderTargetsEnabled = false;
+    host.boneGizmoManager.keepDepthUtilityLayer.utilityLayerScene.renderTargetsEnabled = false;
     host.boneGizmoManager.usePointerToAttachGizmos = false;
     host.boneGizmoManager.clearGizmoOnEmptyPointerEvent = false;
     host.boneGizmoManager.scaleGizmoEnabled = false;

@@ -6,7 +6,10 @@ export class EffectInstanceRuntimeDuration implements IMmdRuntimeAnimatable {
     readonly onAnimationDurationChangedObservable = new Observable<number>();
     private duration = 0;
     get animationFrameTimeDuration(): number { return this.duration; }
-    animate(): void { /* The manager evaluates effect values during its frame update. */ }
+    // The buffered WASM runtime presents the previous request. This is the
+    // actual time supplied to the camera, which can differ from currentFrameTime.
+    evaluatedFrame = 0;
+    animate(frameTime: number): void { this.evaluatedFrame = Math.floor(frameTime); }
     setDuration(frames: number): void {
         const next = Math.max(0, Math.floor(frames));
         if (next === this.duration) return;

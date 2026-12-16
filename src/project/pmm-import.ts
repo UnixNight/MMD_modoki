@@ -1,11 +1,18 @@
 import type { MmdModokiProjectFile, ProjectKeyframeBundle, ProjectModelState, ProjectOutputState } from "../types";
+import {
+    createLightSceneTrack, evaluateSceneKeyframeTrack, interpolateLightSceneValue, serializeLightSceneTrack,
+} from "../editor/scene-keyframe-track";
 import { PmmAssets, type PmmFileAccess } from "./pmm-assets";
 import { readPmmScene, type PmmScene } from "./pmm-scene";
 
 type Defaults = Pick<MmdModokiProjectFile, "camera" | "viewport" | "lighting" | "physics" | "effects" | "output">;
 type Parent = { model: number; bone: number };
 const xyz = ([x, y, z]: number[]) => ({ x, y, z });
-const rgb = ([r, g, b]: number[]) => ({ r, g, b });
+// Map the normalized PMM light to the editor's 0..2 slider scale.
+const lightScale = (channel: number) => 2 * Math.min(1, Math.max(0, channel));
+const rgb = ([r, g, b]: number[]) => ({ r: lightScale(r), g: lightScale(g), b: lightScale(b) });
+// PMM stores the Gravity panel value. MMD scales it by ten in Bullet.
+const gravityAcceleration = (value: number) => Math.max(0, Math.min(200, value * 10));
 
 function outputSettings(scene: PmmScene, defaults?: ProjectOutputState): ProjectOutputState {
     const width = scene.width > 0 ? scene.width : defaults?.width ?? 1920;
@@ -24,7 +31,7 @@ function outputSettings(scene: PmmScene, defaults?: ProjectOutputState): Project
 }
 
 function sceneTracks(scene: PmmScene): ProjectKeyframeBundle {
-    const { camera, light, gravityKeys } = scene;
+    const { camera, gravityKeys } = scene;
     return {
         modelAnimations: [],
         cameraAnimation: {
@@ -36,15 +43,10 @@ function sceneTracks(scene: PmmScene): ProjectKeyframeBundle {
             distanceInterpolations: camera.flatMap(k => k.distanceCurve),
             fovInterpolations: camera.flatMap(k => k.fovCurve),
         },
-        lightAnimation: {
-            baseColor: rgb(light[0].color), baseDirection: xyz(light[0].direction),
-            frameNumbers: light.map(k => k.frame),
-            colors: light.flatMap(k => k.color), directions: light.flatMap(k => k.direction),
-        },
         gravityAnimation: gravityKeys.length ? {
-            baseAcceleration: gravityKeys[0].acceleration, baseDirection: xyz(gravityKeys[0].direction),
+            baseAcceleration: gravityAcceleration(gravityKeys[0].acceleration), baseDirection: xyz(gravityKeys[0].direction),
             frameNumbers: gravityKeys.map(k => k.frame),
-            accelerations: gravityKeys.map(k => k.acceleration), directions: gravityKeys.flatMap(k => k.direction),
+            accelerations: gravityKeys.map(k => gravityAcceleration(k.acceleration)), directions: gravityKeys.flatMap(k => k.direction),
         } : null,
     };
 }
@@ -57,6 +59,13 @@ export async function importPmmProject(
     const assets = new PmmAssets(path, files, warnings);
     const scene = await readPmmScene(bytes, p => assets.legacyModel(p));
     const keyframes = sceneTracks(scene);
+    // The UI reapplies static lighting after seeking, so save the same pose as the track.
+    const light = createLightSceneTrack({ color: rgb(scene.light[0].color), direction: xyz(scene.light[0].direction) });
+    light.keyframes = scene.light.map(k => ({
+        frame: k.frame, value: { color: rgb(k.color), direction: xyz(k.direction) },
+    }));
+    keyframes.lightAnimation = serializeLightSceneTrack(light);
+    const savedLight = evaluateSceneKeyframeTrack(light, scene.currentFrame, interpolateLightSceneValue);
     const models = new Map<number, ProjectModelState>();
     for (const model of scene.models) {
         const modelPath = await assets.resolve("model", model.path);
@@ -69,7 +78,12 @@ export async function importPmmProject(
             path: modelPath, instanceId, visible: true, castsShadow: model.castsShadow,
             motionImports: [], renderOrder: model.renderOrder,
         });
-        keyframes.modelAnimations.push({ modelInstanceId: instanceId, modelPath, animation: model.animation });
+        // PMM 0001 includes the PMD vertex lookup table as the first morph.
+        // babylon-mmd consumes that table when it builds the actual expressions.
+        const animation = scene.legacy && /\.pmd$/i.test(modelPath)
+            ? { ...model.animation, morphTracks: model.animation.morphTracks.slice(1) }
+            : model.animation;
+        keyframes.modelAnimations.push({ modelInstanceId: instanceId, modelPath, animation });
     }
 
     const tables = new Map(scene.models.map(m => [m.slot, m.bones]));
@@ -119,14 +133,23 @@ export async function importPmmProject(
             if (key.frame > scene.currentFrame) break;
             current = key;
         }
-        const link = resolveParent(current.parent);
-        if (keys.some(k => k.parent.model !== current.parent.model || k.parent.bone !== current.parent.bone)) {
-            warnings.push("Accessory parenting was fixed at the saved frame");
-        }
-        if (keys.some(k => k.visibility > 1)) warnings.push("Accessory opacity was reduced to visibility");
-        const visible = (v: number) => (v & 1) === 1 && (v >> 1) < 100;
+        // The editor has one static parent. A hidden key can name a different
+        // bone before the accessory first appears (e.g. MMD's stage lamps).
+        const visibleParent = keys.find(k => k.visibility & 1)?.parent ?? current.parent;
+        const changesParent = keys.some(k => (k.visibility & 1) &&
+            (k.parent.model !== visibleParent.model || k.parent.bone !== visibleParent.bone));
+        const link = resolveParent(changesParent ? current.parent : visibleParent);
+        if (changesParent) warnings.push("Accessory parenting was fixed at the saved frame");
+        // Bit zero switches visibility. The upper bits store percentage transparency.
+        const visible = (v: number) => (v & 1) === 1;
+        const opacities = keys.some(k => k.visibility > 1)
+            ? keys.map(k => Math.max(0, 100 - (k.visibility >> 1)) / 100)
+            : undefined;
         accessories.push({
             path: accessoryPath, visible: visible(current.visibility), castsShadow: current.shadow,
+            additiveBlend: accessory.additive || undefined,
+            pmmScreenCaptureMode: scene.screenCaptureMode === 1 || scene.screenCaptureMode === 2
+                ? scene.screenCaptureMode : undefined,
             parentModelInstanceId: link.id, parentModelPath: link.path, parentBoneName: link.bone,
             transform: { position: xyz(current.position), rotationDeg: xyz(current.rotation), scale: current.scale },
         });
@@ -134,29 +157,46 @@ export async function importPmmProject(
             frameNumbers: keys.map(k => k.frame), positions: keys.flatMap(k => k.position),
             rotations: keys.flatMap(k => k.rotation), scales: keys.map(k => k.scale),
             visibles: keys.map(k => Number(visible(k.visibility))), baseVisible: visible(keys[0].visibility),
+            opacities, baseOpacity: opacities?.[0],
         });
     }
     if (missingParents.size) warnings.push("Some parent models or bones were missing");
 
-    const active = models.get(scene.selected) ?? models.values().next().value;
+    const imported = scene.models.filter(model => models.has(model.slot));
+    const selected = imported.find(model => model.slot === scene.selected) ?? imported[0];
+    const active = selected && models.get(selected.slot);
+    const effects = { ...defaults.effects };
+    if (selected) {
+        // The editor supports one scene-wide multiplier on each material's edge size.
+        effects.modelEdgeWidth = Math.max(0, Math.min(2, selected.edgeScale));
+        effects.modelEdgeUniformWidthEnabled = false;
+        effects.modelEdgeColorOverrideEnabled = false;
+        if (imported.some(model => model.edgeScale !== selected.edgeScale)) {
+            warnings.push("Different model edge widths were reduced to the active model's width");
+        }
+    }
     const video = scene.video ? await assets.resolve("video", scene.video) : null;
     const image = !video && scene.image ? await assets.resolve("image", scene.image) : null;
     const audioPath = scene.audio ? await assets.resolve("audio", scene.audio) : null;
+    const output = outputSettings(scene, defaults.output);
     const project: MmdModokiProjectFile = {
         format: "mmd_modoki_project", version: 2, savedAt: new Date().toISOString(),
         scene: {
             models: [...models.values()], materialMode: "mmd-standard", renderOrderMode: "mmd-fixed",
             activeModelInstanceId: active?.instanceId ?? null, activeModelPath: active?.path ?? null,
             currentFrame: scene.currentFrame, timelineTarget: scene.cameraMode || !active ? "camera" : "model",
-            playbackSpeed: 1,
+            minimumDurationFrame: output.endFrame, playbackSpeed: 1,
         },
         assets: { cameraVmdPath: null, audioPath },
-        accessories, keyframes, output: outputSettings(scene, defaults.output),
-        camera: defaults.camera, effects: defaults.effects,
-        lighting: { ...defaults.lighting, ...xyz(scene.light[0].direction), lightColor: rgb(scene.light[0].color) },
+        accessories, keyframes, output,
+        camera: defaults.camera, effects,
+        lighting: {
+            ...defaults.lighting, ...savedLight.direction, lightColor: savedLight.color,
+            pmmLighting: true, intensity: 1, ambientIntensity: 0, temperatureKelvin: 6500,
+        },
         physics: {
             ...defaults.physics, enabled: scene.physics !== 0, floorCollisionEnabled: scene.floor,
-            gravityAcceleration: scene.gravity.acceleration, gravityDirection: xyz(scene.gravity.direction),
+            gravityAcceleration: gravityAcceleration(scene.gravity.acceleration), gravityDirection: xyz(scene.gravity.direction),
         },
         viewport: {
             ...defaults.viewport, groundVisible: scene.grid, skydomeVisible: false,

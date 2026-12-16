@@ -157,6 +157,8 @@ type ProjectImportHost = {
     setRcSkyAmbientSettings?: (settings: Partial<RcSkyAmbientSettings>) => void;
     setRcDiffuseGiSettings?: (settings: Partial<RcDiffuseGiSettings>) => void;
     ambientIntensity: number;
+    pmmLighting?: boolean;
+    minimumDurationFrame?: number;
     lightColorTemperature: number;
     setLightColor(r: number, g: number, b: number): void;
     lightFlatStrength: number;
@@ -473,6 +475,9 @@ export async function importProjectState(
     const lightDirectionY = readLightingDirectionComponent(data.lighting, "y");
     const lightDirectionZ = readLightingDirectionComponent(data.lighting, "z");
     host.clearProjectForImport();
+    host.pmmLighting = data.lighting.pmmLighting === true;
+    const end = data.scene.minimumDurationFrame;
+    host.minimumDurationFrame = typeof end === "number" && Number.isSafeInteger(end) && end > 0 && end <= 9_999_999 ? end : 0;
     host.setMmdRenderOrderMode?.(normalizeMmdRenderOrderMode(data.scene.renderOrderMode));
     host.setMmdCoplanarDepthBiasStrength?.(
         normalizeMmdCoplanarDepthBiasStrength(data.scene.coplanarMaterialDepthBiasStrength),
@@ -829,7 +834,7 @@ export async function importProjectState(
     }
 
     const accessoryExtension = host as {
-        loadX?: (filePath: string) => Promise<boolean>;
+        loadX?: (filePath: string, options?: { screenCaptureMode?: 1 | 2; additiveBlend?: boolean }) => Promise<boolean>;
         loadGlb?: (filePath: string) => Promise<boolean>;
         loadObj?: (filePath: string) => Promise<boolean>;
         loadPly?: (filePath: string) => Promise<boolean>;
@@ -886,7 +891,12 @@ export async function importProjectState(
             }
 
             const beforeCount = accessoryExtension.getLoadedAccessories?.().length ?? 0;
-            const loaded = await loadAccessory.call(accessoryExtension, accessoryState.path);
+            const mode = accessoryState.pmmScreenCaptureMode;
+            const screenCaptureMode = mode === 1 || mode === 2 ? mode : undefined;
+            const additiveBlend = accessoryState.additiveBlend === true;
+            const loaded = ext === "x" && (screenCaptureMode || additiveBlend)
+                ? await loadAccessory.call(accessoryExtension, accessoryState.path, { screenCaptureMode, additiveBlend })
+                : await loadAccessory.call(accessoryExtension, accessoryState.path);
             if (!loaded) {
                 warnings.push(`Accessory load failed: ${accessoryState.path}`);
                 continue;

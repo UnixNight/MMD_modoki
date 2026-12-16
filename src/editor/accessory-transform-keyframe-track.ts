@@ -21,6 +21,7 @@ export type AccessoryTransformKeyframeValue = {
     rotationDeg: { x: number; y: number; z: number };
     scale: number;
     visible: boolean;
+    opacity?: number;
 };
 
 export type AccessoryTransformKeyframeTrack = SceneKeyframeTrack<AccessoryTransformKeyframeValue>;
@@ -47,6 +48,7 @@ export function cloneAccessoryTransformValue(
         },
         scale: Math.max(0.001, finiteOr(value.scale, 1)),
         visible: value.visible !== false,
+        opacity: value.opacity === undefined ? undefined : Math.min(1, Math.max(0, finiteOr(value.opacity, 1))),
     };
 }
 
@@ -84,6 +86,8 @@ export function interpolateAccessoryTransformValue(
         },
         scale: Math.max(0.001, lerp(from.scale, to.scale, amount)),
         visible: (amount >= 1 ? to.visible : from.visible) !== false,
+        opacity: from.opacity === undefined && to.opacity === undefined
+            ? undefined : lerp(from.opacity ?? 1, to.opacity ?? 1, amount),
     };
 }
 
@@ -147,6 +151,8 @@ export function serializeAccessoryTransformKeyframeTrack(
     const rotations = new Float32Array(track.keyframes.length * 3);
     const scales = new Float32Array(track.keyframes.length);
     const visibles = new Uint8Array(track.keyframes.length);
+    const opacities = track.keyframes.some(key => key.value.opacity !== undefined)
+        ? new Float32Array(track.keyframes.length) : null;
 
     track.keyframes.forEach((keyframe, index) => {
         frameNumbers[index] = keyframe.frame;
@@ -162,6 +168,7 @@ export function serializeAccessoryTransformKeyframeTrack(
         ], index * 3);
         scales[index] = keyframe.value.scale;
         visibles[index] = keyframe.value.visible ? 1 : 0;
+        if (opacities) opacities[index] = keyframe.value.opacity ?? 1;
     });
 
     return {
@@ -171,6 +178,8 @@ export function serializeAccessoryTransformKeyframeTrack(
         scales: packFloat32Array(scales),
         visibles: packUint8Array(visibles),
         baseVisible: track.baseValue.visible,
+        opacities: opacities ? packFloat32Array(opacities) : undefined,
+        baseOpacity: track.baseValue.opacity,
     };
 }
 
@@ -181,6 +190,7 @@ export function deserializeAccessoryTransformKeyframeTrack(
     let track = createAccessoryTransformKeyframeTrack({
         ...baseValue,
         visible: typeof data?.baseVisible === "boolean" ? data.baseVisible : baseValue.visible,
+        opacity: data?.baseOpacity ?? baseValue.opacity,
     });
     if (!data) return track;
 
@@ -191,11 +201,13 @@ export function deserializeAccessoryTransformKeyframeTrack(
     const scales = new Float32Array(frameCount);
     // Old projects have only one static visibility value. Preserve it for every key.
     const visibles = new Uint8Array(frameCount).fill(baseValue.visible !== false ? 1 : 0);
+    const opacities = data.opacities ? new Float32Array(frameCount).fill(1) : null;
     copyProjectArrayToUint32(data.frameNumbers, frameNumbers);
     copyProjectArrayToFloat32(data.positions, positions);
     copyProjectArrayToFloat32(data.rotations, rotations);
     copyProjectArrayToFloat32(data.scales, scales);
     copyProjectArrayToUint8(data.visibles, visibles);
+    if (opacities) copyProjectArrayToFloat32(data.opacities, opacities);
 
     for (let index = 0; index < frameCount; index += 1) {
         track = upsertAccessoryTransformKeyframe(track, frameNumbers[index], {
@@ -211,6 +223,7 @@ export function deserializeAccessoryTransformKeyframeTrack(
             },
             scale: scales[index],
             visible: visibles[index] !== 0,
+            opacity: opacities?.[index],
         });
     }
     return track;

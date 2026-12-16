@@ -41,15 +41,17 @@ function readCamera(r: PmmReader, legacy: boolean) {
 }
 
 function readAccessory(r: PmmReader, legacy: boolean) {
-    r.skip(1 + 100); // slot and name
+    const slot = r.u8();
+    r.skip(100); // name
     const path = r.string(256);
     const order = r.u8();
     const keys = readTrack(r, 51, () => ({
         visibility: r.u8(), parent: parent(r), position: vector(r),
         rotation: vector(r).map(a => a * 180 / Math.PI), scale: r.f32(), shadow: Boolean(r.u8()),
     }));
-    r.skip(legacy ? 38 : 39); // Current transform uses a different field order.
-    return { path, order, keys };
+    r.skip(38); // Current transform uses a different field order.
+    const additive = !legacy && r.u8() === 1;
+    return { slot, path, order, keys, additive };
 }
 
 function readGravity(r: PmmReader) {
@@ -83,8 +85,9 @@ function readSettings(r: PmmReader) {
     const imageEnabled = Boolean(r.u8());
     r.skip(1);
     const grid = Boolean(r.u8());
-    r.skip(9); // ground shadow, FPS cap, capture mode
-    return { currentFrame, loop, fromCurrentFrame, start, end, grid, audio: audioEnabled ? audio : "",
+    r.skip(5); // ground shadow, FPS cap
+    const screenCaptureMode = r.i32();
+    return { currentFrame, loop, fromCurrentFrame, start, end, grid, screenCaptureMode, audio: audioEnabled ? audio : "",
         video: videoEnabled ? video : "", image: imageEnabled ? image : "" };
 }
 
@@ -109,7 +112,7 @@ function readModernTail(r: PmmReader, modelCount: number) {
     return { physics, gravity, gravityKeys, shadowKeys, black, floor };
 }
 
-function readLegacyTail(r: PmmReader, models: PmmModel[], accessoryCount: number, camera: ReturnType<typeof readCamera>) {
+function readLegacyTail(r: PmmReader, models: PmmModel[], accessories: ReturnType<typeof readAccessory>[], camera: ReturnType<typeof readCamera>) {
     const result: ReturnType<typeof readModernTail> = {
         physics: 0, gravity: { acceleration: 9.8, direction: [0, -1, 0], noise: false },
         gravityKeys: [], shadowKeys: 0, black: false, floor: true,
@@ -117,11 +120,15 @@ function readLegacyTail(r: PmmReader, models: PmmModel[], accessoryCount: number
     // 0001 grew in stages. Each extension may be absent in older saves.
     const more = () => r.remaining > 0 && r.u8() === 1;
     if (!r.remaining) return result;
-    r.skip(8 + models.length + accessoryCount); // split, shadow brightness, blend flags
+    r.skip(8 + models.length); // split, shadow brightness, model blend flags
+    for (const accessory of [...accessories].sort((a, b) => a.slot - b.slot)) accessory.additive = r.u8() === 1;
     if (!r.remaining) return result;
-    r.skip(5); // common outline width and ground shadow blend
+    const commonEdgeScale = r.f32();
+    for (const model of models) model.edgeScale = commonEdgeScale;
+    r.skip(1); // ground shadow blend
     if (!more()) return result;
-    r.skip(4 * models.length);
+    // MMD enumerates occupied model slots, independently of draw order.
+    for (const model of [...models].sort((a, b) => a.slot - b.slot)) model.edgeScale = r.f32();
     if (!more()) return result;
     result.physics = r.u8();
     result.gravity = readGravity(r);
@@ -188,7 +195,7 @@ export async function readPmmScene(
     r.skip(100 * accessoryCount);
     const accessories = Array.from({ length: accessoryCount }, () => readAccessory(r, legacy));
     const settings = readSettings(r);
-    const tail = legacy ? readLegacyTail(r, models, accessoryCount, camera) : readModernTail(r, count);
+    const tail = legacy ? readLegacyTail(r, models, accessories, camera) : readModernTail(r, count);
     return { legacy, width, height, cameraMode, selected, models, camera, light, accessories, ...settings, ...tail };
 }
 

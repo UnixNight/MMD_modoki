@@ -882,6 +882,7 @@ import { MmdStandardMaterial } from "babylon-mmd/esm/Loader/mmdStandardMaterial"
 import { MmdMaterialRenderMethod } from "babylon-mmd/esm/Loader/materialBuilderBase";
 import { MmdPluginMaterial as MmdStandardShaderPluginGLSL } from "babylon-mmd/esm/Loader/Shaders/mmdStandard";
 import { MmdPluginMaterial as MmdStandardShaderPluginWGSL } from "babylon-mmd/esm/Loader/ShadersWGSL/mmdStandard";
+import { separateSphereLighting } from "./render/pmm-sphere-lighting";
 import { MmdModelLoader } from "babylon-mmd/esm/Loader/mmdModelLoader";
 import { PathNormalize } from "babylon-mmd/esm/Loader/Util/pathNormalize";
 import { RegisterDxBmpTextureLoader } from "babylon-mmd/esm/Loader/registerDxBmpTextureLoader";
@@ -1698,7 +1699,7 @@ float toonContactAoApplied=1.0-pow(1.0-clamp(toonContactAoMix*7.0,0.0,0.998),1.1
 color.rgb*=(1.0-toonContactAoApplied);
 `;
                 if (typeof codeMap["CUSTOM_FRAGMENT_BEFORE_FOG"] === "string") {
-                    const beforeFog = codeMap["CUSTOM_FRAGMENT_BEFORE_FOG"] as string;
+                    const beforeFog = separateSphereLighting(codeMap["CUSTOM_FRAGMENT_BEFORE_FOG"], isWgsl);
                     if (!beforeFog.includes("toonFinalOverrideMix")) {
                         codeMap["CUSTOM_FRAGMENT_BEFORE_FOG"] = `${beforeFog}
 ${beforeFogAppendBlock}
@@ -1922,6 +1923,7 @@ ${beforeFogAppendBlock}
     private _isPlaying = false;
     private _currentFrame = 0;
     private _totalFrames = 300;
+    minimumDurationFrame = 0;
     private _playbackSpeed = 1;
     private manualPlaybackWithoutAudio = false;
     private externalPlaybackSimulationEnabled = false;
@@ -2148,6 +2150,7 @@ ${beforeFogAppendBlock}
 
     private lightColorTemperatureKelvin = 6500;
     private lightColorScaleValue = new Color3(1, 1, 1);
+    pmmLighting = false;
     private lightFlatStrengthValue = 0;
     private lightFlatColorInfluenceValue = 0.35;
     private shadowGroundColorValue = new Color3(0.5, 0.5, 0.5);
@@ -6700,9 +6703,11 @@ ${beforeFogAppendBlock}
     private refreshEditorRuntimeDuration(): void {
         // Accessory and scene keys have no model/camera animation to supply a clock.
         // Effect-only edits must retain their duration even while playback is running.
-        this.effectInstanceRuntimeDuration.setDuration(this.getEffectSceneKeyframeFrames().length > 0
+        const lastKey = this.getEffectSceneKeyframeFrames().length > 0
             ? this._totalFrames
-            : this.getRegisteredKeyframeStats().maxFrame);
+            : this.getRegisteredKeyframeStats().maxFrame;
+        // PMM can hold the final pose beyond the last key (732 -> 733 in the samples).
+        this.effectInstanceRuntimeDuration.setDuration(Math.max(lastKey, this.minimumDurationFrame));
     }
     public applyEffectSceneKeyframePayload(id: string, frame: number, payload: EffectKeyframePayload | null): boolean {
         if (this.effectInstances.has(id)) {
@@ -6909,16 +6914,33 @@ ${beforeFogAppendBlock}
         this.evaluateSceneTracksAtFrame(this._currentFrame);
     }
 
-    private evaluateSceneTracksAtFrame(frame: number): void {
-        const normalizedFrame = Math.max(0, Math.floor(frame));
-        this.evaluateEffectTracks(normalizedFrame);
+    private get renderedCameraFrame(): number {
+        return this._isPlaying && !this.manualPlaybackWithoutAudio
+            ? this.effectInstanceRuntimeDuration.evaluatedFrame
+            : this._currentFrame;
+    }
+
+    private evaluateLightAndAccessories(normalizedFrame: number): void {
         this.evaluateAccessoryTransformKeyframes(normalizedFrame);
         if (this.lightSceneTrack?.keyframes.length && this.lastEvaluatedLightSceneFrame !== normalizedFrame) {
             this.lastEvaluatedLightSceneFrame = normalizedFrame;
             const value = evaluateSceneKeyframeTrack(this.lightSceneTrack, normalizedFrame, interpolateLightSceneValue);
-            this.setLightColor(value.color.r, value.color.g, value.color.b);
-            this.setLightDirection(value.direction.x, value.direction.y, value.direction.z);
+            // Held light keys otherwise dirty every material on every playback frame.
+            const { color, direction } = value;
+            if (!this.lightColorScaleValue.equalsFloats(color.r, color.g, color.b)) {
+                this.setLightColor(color.r, color.g, color.b);
+            }
+            const current = this.getSerializedLightDirection();
+            if (current.x !== direction.x || current.y !== direction.y || current.z !== direction.z) {
+                this.setLightDirection(direction.x, direction.y, direction.z);
+            }
         }
+    }
+
+    private evaluateSceneTracksAtFrame(frame: number, deferVisuals = false): void {
+        const normalizedFrame = Math.max(0, Math.floor(frame));
+        this.evaluateEffectTracks(normalizedFrame);
+        if (!deferVisuals) this.evaluateLightAndAccessories(normalizedFrame);
         if (this.shadowSceneTrack?.keyframes.length && this.lastEvaluatedShadowSceneFrame !== normalizedFrame) {
             this.lastEvaluatedShadowSceneFrame = normalizedFrame;
             const value = evaluateSceneKeyframeTrack(
@@ -8547,6 +8569,11 @@ ${beforeFogAppendBlock}
             );
         }
         this.scene.onBeforeRenderObservable.add(() => {
+            // The runtime advances during scene.render(). Resolve visual cuts
+            // against the same pose as the camera before meshes are evaluated.
+            if (this._isPlaying && !this.manualPlaybackWithoutAudio) {
+                this.evaluateLightAndAccessories(this.renderedCameraFrame);
+            }
             if (!this.framePerformanceLogEnabled) {
                 if (this.shouldApplyCameraMotionToViewport()) {
                     this.syncViewportCameraFromMmdCamera();
@@ -8621,7 +8648,7 @@ ${beforeFogAppendBlock}
             const sceneTrackFrame = advancedManualPlayback
                 ? this._currentFrame
                 : (this._isPlaying ? Math.floor(this.mmdRuntime.currentFrameTime) : this._currentFrame);
-            this.evaluateSceneTracksAtFrame(sceneTrackFrame);
+            this.evaluateSceneTracksAtFrame(sceneTrackFrame, this._isPlaying && !advancedManualPlayback);
             if (this.framePerformanceLogEnabled) {
                 this.recordFramePerformanceSection("manualPlayback", performance.now() - sectionStartMs);
             }
@@ -10089,6 +10116,9 @@ ${beforeFogAppendBlock}
 
         for (const mat of materials) {
             if (!("toonTexture" in mat)) continue;
+            // Original MMD adds the PMD/PMX ambient term independently of the
+            // animated light. Multiplying both by that light loses dark scenes.
+            if (this.pmmLighting && mat instanceof MmdStandardMaterial) mat.applyAmbientColorToDiffuse = false;
             const toonTexture = mat.toonTexture as Texture | null | undefined;
             if (toonTexture) {
                 toonTexture.wrapU = Texture.CLAMP_ADDRESSMODE;
@@ -15994,7 +16024,7 @@ ${beforeFogAppendBlock}
 
     private syncViewportCameraFromMmdCamera(skipExternalParentKeyframe = false): void {
         if (!skipExternalParentKeyframe) {
-            this.applyCameraExternalParentKeyframeAtFrame(this._currentFrame);
+            this.applyCameraExternalParentKeyframeAtFrame(this.renderedCameraFrame);
         }
         const externalParentActive = this.cameraExternalParentModelIndex !== null;
         if (externalParentActive) {
@@ -16064,7 +16094,7 @@ ${beforeFogAppendBlock}
     private syncCameraExternalParentedViewport(): void {
         if (this.shouldApplyCameraMotionToViewport()) return;
         if (this.cameraExternalParentKeyframes.length > 0) {
-            this.applyCameraExternalParentKeyframeAtFrame(this._currentFrame);
+            this.applyCameraExternalParentKeyframeAtFrame(this.renderedCameraFrame);
         }
         if (this.cameraExternalParentModelIndex === null) return;
         this.syncViewportCameraFromMmdCamera(true);
@@ -16619,6 +16649,7 @@ ${beforeFogAppendBlock}
     }
 
     private refreshTotalFramesFromContent(): void {
+        if (this.minimumDurationFrame) this.refreshEditorRuntimeDuration();
         refreshTotalFramesFromContentImpl(this);
     }
 
@@ -16831,7 +16862,7 @@ ${beforeFogAppendBlock}
         const sceneTrackFrame = advancedManualPlayback
             ? this._currentFrame
             : (this._isPlaying ? Math.floor(this.mmdRuntime.currentFrameTime) : this._currentFrame);
-        this.evaluateSceneTracksAtFrame(sceneTrackFrame);
+        this.evaluateSceneTracksAtFrame(sceneTrackFrame, this._isPlaying && !advancedManualPlayback);
 
         this.updateSimpleMotionBlurState(clampedDeltaMs);
         this.syncBackgroundVideoFrame();
@@ -16865,7 +16896,7 @@ ${beforeFogAppendBlock}
         const sceneTrackFrame = advancedManualPlayback
             ? this._currentFrame
             : (this._isPlaying ? Math.floor(this.mmdRuntime.currentFrameTime) : this._currentFrame);
-        this.evaluateSceneTracksAtFrame(sceneTrackFrame);
+        this.evaluateSceneTracksAtFrame(sceneTrackFrame, this._isPlaying && !advancedManualPlayback);
 
         this.syncExportRenderSurfaceTarget();
         this.syncFrameGraphRenderTargetState();

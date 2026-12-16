@@ -23,12 +23,14 @@ describe("effect instance runtime duration", () => {
             await runtime.playAnimation();
             runtime.beforePhysics(2500);
             expect(runtime.currentFrameTime).toBe(75);
+            expect(editor.evaluatedFrame).toBe(75);
             runtime.pauseAnimation();
             runtime.beforePhysics(1000);
             expect(runtime.currentFrameTime).toBe(75);
             await runtime.playAnimation();
             runtime.beforePhysics(1000);
             expect(runtime.currentFrameTime).toBe(105);
+            expect(editor.evaluatedFrame).toBe(105);
             runtime.pauseAnimation();
             editor.setDuration(0);
             expect(runtime.animationFrameTimeDuration).toBe(60);

@@ -2,6 +2,7 @@ import type { Scene } from "@babylonjs/core/scene";
 import type { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
+import { Constants } from "@babylonjs/core/Engines/constants";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
 import { Tools } from "@babylonjs/core/Misc/tools";
@@ -27,6 +28,7 @@ import {
 } from "./scene/material-shader-service";
 import { stabilizeLargeThinLoadedMesh } from "./scene/mesh-render-stability";
 import { applyAccessoryCoplanarMaterialDepthBias } from "./scene/accessory-coplanar-depth-bias";
+import { setAccessoryMaterialFade } from "./scene/accessory-opacity";
 import { getDefaultAccessoryToonTexture, loadXIntoScene } from "./x-file-loader";
 import type { ProjectModelMaterialShaderState, ProjectSerializedAccessoryTransformTrack } from "./types";
 import { createObjLoaderForLocalMaterialData, prepareLocalObjMaterialBundle } from "./shared/obj-local-materials";
@@ -49,10 +51,14 @@ import {
 
 export type AccessoryKind = "x" | "glb" | "obj" | StaticAccessoryKind | GaussianAccessoryKind;
 
+type XProjectOptions = { screenCaptureMode?: 1 | 2; additiveBlend?: boolean };
+
 export type AccessoryState = {
     index: number;
     name: string;
     path: string;
+    pmmScreenCaptureMode?: 1 | 2;
+    additiveBlend?: boolean;
     visible: boolean;
     castsShadow: boolean;
     kind: AccessoryKind;
@@ -85,7 +91,7 @@ export type AccessoryMaterialShaderState = {
 
 declare module "./mmd-manager" {
     interface MmdManager {
-        loadX(filePath: string): Promise<boolean>;
+        loadX(filePath: string, options?: XProjectOptions): Promise<boolean>;
         loadGlb(filePath: string): Promise<boolean>;
         loadObj(filePath: string): Promise<boolean>;
         loadPly(filePath: string): Promise<boolean>;
@@ -137,6 +143,7 @@ declare module "./mmd-manager" {
 
 type XLoadHost = {
     scene: Scene;
+    pmmLighting?: boolean;
     shadowGenerator: Pick<ShadowGenerator, "addShadowCaster" | "removeShadowCaster">;
     onError: ((message: string) => void) | null;
     onWarning?: ((message: string) => void) | null;
@@ -152,6 +159,8 @@ type XLoadHost = {
 
 type AccessoryEntry = {
     kind: AccessoryKind;
+    pmmScreenCaptureMode?: 1 | 2;
+    additiveBlend?: boolean;
     contentKind: PlyContentKind;
     name: string;
     path: string;
@@ -168,6 +177,7 @@ type AccessoryEntry = {
     parentBoneName: string | null;
     parentBoneUseMeshWorldMatrix: boolean;
     transformKeyframes: AccessoryTransformKeyframeTrack;
+    opacity?: number;
     lastEvaluatedTransformFrame: number | null;
 };
 
@@ -1270,6 +1280,7 @@ function ensureAccessoryUpdateObserver(host: XLoadHost & object): void {
 
 function isAccessoryVisible(entry: AccessoryEntry): boolean {
     if (!entry.root.isEnabled()) return false;
+    if (entry.opacity === 0) return true; // Fully faded, but still checked in the editor.
     for (const mesh of entry.meshes) {
         if (mesh.isEnabled() && mesh.isVisible) return true;
     }
@@ -1280,7 +1291,24 @@ function setAccessoryVisible(entry: AccessoryEntry, visible: boolean): void {
     entry.root.setEnabled(visible);
     for (const mesh of entry.meshes) {
         mesh.setEnabled(visible);
-        mesh.isVisible = visible;
+        mesh.isVisible = visible && entry.opacity !== 0;
+    }
+}
+
+function isFading(opacity?: number): boolean {
+    return opacity !== undefined && opacity > 0 && opacity < 1;
+}
+
+function setAccessoryOpacity(entry: AccessoryEntry, opacity?: number): void {
+    const previous = entry.opacity;
+    if (previous === opacity) return;
+    const visible = isAccessoryVisible(entry);
+    entry.opacity = opacity;
+    for (const mesh of entry.meshes) mesh.visibility = opacity ?? 1;
+    // Shadow and depth passes may still draw a mesh with visibility = 0.
+    if ((previous === 0) !== (opacity === 0)) setAccessoryVisible(entry, visible);
+    if (isFading(previous) !== isFading(opacity)) {
+        setAccessoryMaterialFade(collectAccessoryMaterials(entry.meshes), isFading(opacity));
     }
 }
 
@@ -1312,7 +1340,7 @@ function toRadians(deg: number): number {
 }
 
 const mmdManagerProto = MmdManager.prototype as unknown as {
-    loadX?: (filePath: string) => Promise<boolean>;
+    loadX?: (filePath: string, options?: XProjectOptions) => Promise<boolean>;
     loadGlb?: (filePath: string) => Promise<boolean>;
     loadObj?: (filePath: string) => Promise<boolean>;
     loadPly?: (filePath: string) => Promise<boolean>;
@@ -1362,7 +1390,7 @@ const mmdManagerProto = MmdManager.prototype as unknown as {
 };
 
 if (!mmdManagerProto.loadX) {
-    mmdManagerProto.loadX = async function(filePath: string): Promise<boolean> {
+    mmdManagerProto.loadX = async function(filePath: string, options?: XProjectOptions): Promise<boolean> {
         const host = this as unknown as XLoadHost;
         try {
             const { fileName } = splitFilePath(filePath);
@@ -1372,14 +1400,26 @@ if (!mmdManagerProto.loadX) {
             if (!await window.electronAPI.fileExists(filePath)) throw new Error(`Unable to read X file: ${filePath}`);
             // Use the local asset URL so large files do not cross the Electron IPC bridge as a single copied value.
             const data = await Tools.LoadFileAsync(fileUrl, true);
-            const result = await loadXIntoScene(host.scene, data, new URL(".", fileUrl).href);
+            const result = await loadXIntoScene(host.scene, data, new URL(".", fileUrl).href, options?.screenCaptureMode);
 
             if (result.meshes.length === 0) {
                 throw new Error("No mesh data found in X file");
             }
 
+            if (host.pmmLighting || options?.additiveBlend) {
+                // X already has a separate emissive color. The loader's synthetic
+                // white ambient would saturate it under PMM project lighting.
+                for (const material of collectAccessoryMaterials(result.meshes)) {
+                    if (host.pmmLighting && material instanceof MmdStandardMaterial) material.ambientColor.set(0, 0, 0);
+                    if (options?.additiveBlend) {
+                        material.alphaMode = Constants.ALPHA_ADD;
+                        material.transparencyMode = material.transparencyMode === Material.MATERIAL_ALPHATEST
+                            ? Material.MATERIAL_ALPHATESTANDBLEND : Material.MATERIAL_ALPHABLEND;
+                    }
+                }
+            }
             const accessoryName = fileName.replace(/\.[^/.]+$/, "") || fileName;
-            createAccessoryEntryFromImport(
+            const entry = createAccessoryEntryFromImport(
                 host as XLoadHost & object,
                 "x",
                 filePath,
@@ -1390,6 +1430,8 @@ if (!mmdManagerProto.loadX) {
                 },
                 X_ACCESSORY_IMPORT_SCALE,
             );
+            entry.pmmScreenCaptureMode = result.pmmScreenCaptureMode;
+            entry.additiveBlend = options?.additiveBlend || undefined;
             host.applyToonShadowInfluenceToMeshes?.(result.meshes as Mesh[]);
             const coplanarBiasedMaterialCount = host.refreshMmdCoplanarMaterialDepthBiasCorrection?.() ?? 0;
             const redundantFaceCount = result.meshes.reduce((count, mesh) => {
@@ -1623,6 +1665,8 @@ if (!mmdManagerProto.getLoadedAccessories) {
             index,
             name: entry.name,
             path: entry.path,
+            pmmScreenCaptureMode: entry.pmmScreenCaptureMode,
+            additiveBlend: entry.additiveBlend,
             visible: isAccessoryVisible(entry),
             castsShadow: entry.castsShadow,
             kind: entry.kind,
@@ -1757,6 +1801,7 @@ function getAccessoryTransformValue(entry: AccessoryEntry): AccessoryTransformKe
         },
         scale: getAccessoryRelativeScale(entry),
         visible: isAccessoryVisible(entry),
+        opacity: entry.opacity,
     };
 }
 
@@ -1792,6 +1837,7 @@ function applyAccessoryTransformValue(
     }
 
     entry.offset.computeWorldMatrix(true);
+    if ("opacity" in transform) setAccessoryOpacity(entry, transform.opacity);
     if (typeof transform.visible === "boolean" && transform.visible !== isAccessoryVisible(entry)) {
         setAccessoryVisible(entry, transform.visible);
     }
@@ -1960,6 +2006,8 @@ if (!mmdManagerProto.applyAccessoryTransformKeyframeValue) {
                 entry,
                 evaluateAccessoryTransformKeyframeTrack(entry.transformKeyframes, this.currentFrame),
             );
+        } else {
+            setAccessoryOpacity(entry, entry.transformKeyframes.baseValue.opacity);
         }
         return true;
     };
@@ -1981,6 +2029,8 @@ if (!mmdManagerProto.removeAccessoryTransformKeyframeValues) {
                 entry,
                 evaluateAccessoryTransformKeyframeTrack(next, this.currentFrame),
             );
+        } else {
+            setAccessoryOpacity(entry, next.baseValue.opacity);
         }
         return true;
     };
@@ -2043,7 +2093,7 @@ if (!mmdManagerProto.setAccessoryTransformKeyframes) {
         if (!entry) return false;
         entry.transformKeyframes = deserializeAccessoryTransformKeyframeTrack(
             track,
-            getAccessoryTransformValue(entry),
+            { ...getAccessoryTransformValue(entry), opacity: undefined },
         );
         if (entry.transformKeyframes.keyframes.length > 0) {
             applyAccessoryTransformValue(
@@ -2051,6 +2101,8 @@ if (!mmdManagerProto.setAccessoryTransformKeyframes) {
                 entry,
                 evaluateAccessoryTransformKeyframeTrack(entry.transformKeyframes, this.currentFrame),
             );
+        } else {
+            setAccessoryOpacity(entry, entry.transformKeyframes.baseValue.opacity);
         }
         return true;
     };
@@ -2113,11 +2165,17 @@ if (!mmdManagerProto.setAccessoryMaterialShaderPreset) {
         const targets = collectAccessoryMaterialEntries(entry.meshes)
             .filter((materialEntry) => materialKey === null || materialEntry.key === materialKey)
             .map((materialEntry) => materialEntry.material);
-        return applyWgslShaderPresetToMaterials(
-            this as unknown as Parameters<typeof applyWgslShaderPresetToMaterials>[0],
-            targets as unknown as Parameters<typeof applyWgslShaderPresetToMaterials>[1],
-            presetId,
-        );
+        const fading = isFading(entry.opacity);
+        if (fading) setAccessoryMaterialFade(targets, false);
+        try {
+            return applyWgslShaderPresetToMaterials(
+                this as unknown as Parameters<typeof applyWgslShaderPresetToMaterials>[0],
+                targets as unknown as Parameters<typeof applyWgslShaderPresetToMaterials>[1],
+                presetId,
+            );
+        } finally {
+            if (fading) setAccessoryMaterialFade(targets, true);
+        }
     };
 }
 

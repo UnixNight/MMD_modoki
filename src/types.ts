@@ -610,6 +610,7 @@ export interface ProjectLightingState {
     environmentBackgroundIntensity?: number;
     temperatureKelvin: number;
     lightColor?: ProjectRgbColor;
+    pmmLighting?: boolean;
     lightFlatStrength?: number;
     lightFlatColorInfluence?: number;
     shadowColor?: ProjectRgbColor;
@@ -825,6 +826,9 @@ export interface ProjectOutputState {
 export interface ProjectAccessoryState {
     path: string;
     visible: boolean;
+    /** MMD's screen.bmp source. 1 = full viewport, 2 = centered 4:3 crop. */
+    pmmScreenCaptureMode?: 1 | 2;
+    additiveBlend?: boolean;
     castsShadow?: boolean;
     materialShaders?: ProjectModelMaterialShaderState[];
     transform?: {
@@ -844,6 +848,8 @@ export interface ProjectSerializedAccessoryTransformTrack {
     scales: ProjectNumberArray;
     visibles?: ProjectNumberArray;
     baseVisible?: boolean;
+    opacities?: ProjectNumberArray;
+    baseOpacity?: number;
 }
 
 export interface ProjectSerializedBoneTrack {
@@ -982,6 +988,7 @@ export interface MmdModokiProjectFile {
         activeModelPath: string | null;
         timelineTarget: "model" | "camera";
         currentFrame: number;
+        minimumDurationFrame?: number;
         playbackSpeed: number;
     };
     assets: {

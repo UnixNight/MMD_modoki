@@ -28,6 +28,7 @@ import { XTextReader, X_TEXT_HEADER } from "./shared/x-text-reader";
 import { localPathToFileUrl } from "./shared/local-asset-url";
 import { createXTextureAlphaCache } from "./shared/x-texture-alpha";
 import { inspectXTextureAlpha } from "./scene/x-texture-alpha-inspection";
+import { bindPmmScreen, isPmmScreenReference } from "./scene/pmm-screen";
 
 type XMat = {
     name: string;
@@ -518,10 +519,15 @@ function gatherMaterials(parsed: XScene): XMat[] {
     return Array.from(set);
 }
 
-async function resolveSceneTextureUrls(scene: Scene, rootUrl: string, parsed: XScene): Promise<void> {
+async function resolveSceneTextureUrls(scene: Scene, rootUrl: string, parsed: XScene, screenCaptureMode?: 1 | 2) {
     const materials = gatherMaterials(parsed);
+    const screens = new Set<XMat>();
     const inspectAlpha = createXTextureAlphaCache(url => inspectXTextureAlpha(url, scene));
     for (const material of materials) {
+        if (screenCaptureMode && isPmmScreenReference(material.texture)) {
+            screens.add(material);
+            continue;
+        }
         await resolveTextureUrlForMaterial(rootUrl, material);
         // Complete before building materials: preset defaults must capture the final alpha mode.
         // Unknown BMP layouts, TGA/WebP and explicit material translucency keep their established policy.
@@ -530,6 +536,7 @@ async function resolveSceneTextureUrls(scene: Scene, rootUrl: string, parsed: XS
             material.textureIsOpaque = await inspectAlpha(material.textureUrl) === "opaque";
         }
     }
+    return screens;
 }
 
 type XBuild = {
@@ -670,12 +677,12 @@ function buildFrame(scene: Scene, f: XFrame, parent: TransformNode | null, build
     for (const c of f.frames) buildFrame(scene, c, node, build);
 }
 
-function buildScene(scene: Scene, parsed: XScene): { meshes: Mesh[]; nodes: TransformNode[] } {
+function buildScene(scene: Scene, parsed: XScene): XBuild {
     const build: XBuild = { meshes: [], nodes: [], materials: [], cache: new Map() };
     try {
         for (const m of parsed.root.meshes) buildMesh(scene, m, null, build);
         for (const f of parsed.root.frames) buildFrame(scene, f, null, build);
-        return { meshes: build.meshes, nodes: build.nodes };
+        return build;
     } catch (error) {
         for (const mesh of build.meshes) mesh.dispose(true, false);
         for (const node of build.nodes) node.dispose(true);
@@ -711,11 +718,15 @@ export async function loadXIntoScene(
     scene: Scene,
     data: unknown,
     rootUrl: string,
-): Promise<ISceneLoaderAsyncResult> {
+    screenCaptureMode?: 1 | 2,
+): Promise<ISceneLoaderAsyncResult & { pmmScreenCaptureMode?: 1 | 2 }> {
     const parsed = new XParser(new XTextReader(data)).parse();
-    await resolveSceneTextureUrls(scene, rootUrl, parsed);
+    const screens = await resolveSceneTextureUrls(scene, rootUrl, parsed, screenCaptureMode);
     const built = buildScene(scene, parsed);
+    const materials = [...built.cache].filter(([m]) => screens.has(m)).map(([, material]) => material);
+    if (screenCaptureMode && materials.length) bindPmmScreen(scene, screenCaptureMode, built.meshes, materials);
     return {
+        pmmScreenCaptureMode: materials.length ? screenCaptureMode : undefined,
         meshes: built.meshes,
         particleSystems: [],
         skeletons: [],
@@ -724,7 +735,7 @@ export async function loadXIntoScene(
         geometries: [],
         lights: [],
         spriteManagers: [],
-    } as ISceneLoaderAsyncResult;
+    };
 }
 
 export class XFileLoader implements ISceneLoaderPluginAsync, ISceneLoaderPluginFactory {

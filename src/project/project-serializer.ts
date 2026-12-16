@@ -36,6 +36,8 @@ type ProjectExportAccessory = {
     index: number;
     path: string;
     visible: boolean;
+    pmmScreenCaptureMode?: 1 | 2;
+    additiveBlend?: boolean;
     castsShadow: boolean;
 };
 
@@ -74,6 +76,8 @@ type ProjectExportHost = {
     getCameraExternalParentKeyframes?: () => ProjectSerializedCameraExternalParentTrack | null;
     getModelExternalParentKeyframes?: () => ProjectSerializedModelExternalParentTrack[];
     lightIntensity: number;
+    pmmLighting?: boolean;
+    minimumDurationFrame?: number;
     ambientIntensity: number;
     lightColorTemperature: number;
     lightFlatStrength: number;
@@ -351,6 +355,8 @@ export function exportProjectState(host: ProjectExportHost): MmdModokiProjectFil
         return {
             path: entry.path,
             visible: entry.visible,
+            pmmScreenCaptureMode: entry.pmmScreenCaptureMode,
+            additiveBlend: entry.additiveBlend,
             castsShadow: entry.castsShadow,
             materialShaders: materialShaders.length > 0 ? materialShaders : undefined,
             transform: transform ?? undefined,
@@ -415,6 +421,7 @@ export function exportProjectState(host: ProjectExportHost): MmdModokiProjectFil
             activeModelPath: host.activeModelInfo?.path ?? null,
             timelineTarget: host.timelineTarget === "camera" ? "camera" : "model",
             currentFrame: host._currentFrame,
+            minimumDurationFrame: host.minimumDurationFrame || undefined,
             playbackSpeed: host._playbackSpeed,
         },
         assets: {
@@ -465,6 +472,7 @@ export function exportProjectState(host: ProjectExportHost): MmdModokiProjectFil
             environmentBackgroundIntensity: host.environmentBackgroundIntensity,
             temperatureKelvin: host.lightColorTemperature,
             lightColor: host.getLightColor(),
+            pmmLighting: host.pmmLighting || undefined,
             lightFlatStrength: host.lightFlatStrength,
             lightFlatColorInfluence: host.lightFlatColorInfluence,
             shadowColor: host.getShadowColor(),

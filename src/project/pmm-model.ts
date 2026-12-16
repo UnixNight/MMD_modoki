@@ -9,6 +9,7 @@ export type PmmModel = {
     path: string;
     bones: string[];
     renderOrder: number;
+    edgeScale: number;
     castsShadow: boolean;
     animation: ProjectSerializedModelAnimation;
     parents: { frame: number; childBone: number; model: number; bone: number }[];
@@ -145,14 +146,16 @@ export function readPmmModel(r: PmmReader, legacy?: PmmLegacyModel): PmmModel {
 
     // The current pose is an editor snapshot, separate from registered keys.
     r.skip(bones.length * (legacy ? 34 : 31) + morphs.length * 4 + ikBones.length + selectors.length * 16);
+    let edgeScale = 1; // MMD default for PMM 0001 without optional outline settings
     let castsShadow = true;
     if (!legacy) {
-        r.skip(5); // Additive blending and edge width
+        r.skip(1); // Additive blending
+        edgeScale = r.f32();
         castsShadow = r.u8() !== 0;
         r.skip(1); // Calculation order
     }
     return {
-        slot, path, bones, renderOrder, castsShadow, parents,
+        slot, path, bones, renderOrder, edgeScale, castsShadow, parents,
         animation: { name: name || englishName || "PMM", boneTracks: [], movableBoneTracks, morphTracks, propertyTrack },
     };
 }
