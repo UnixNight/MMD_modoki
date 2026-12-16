@@ -54,7 +54,7 @@
   - `payload`: `filePaths`
 - 出力:
   - ファイル種別に応じてmodel / motion / audio / backgroundなどが読み込まれる。
-  - `.modoki.json` / `.json` / `.mmdproj` はprojectとして開く。初期状態の空ウィンドウならその場で、それ以外は新規ウィンドウへ読み込む。
+  - `.modoki.json` / `.json` / `.mmdproj` / `.pmm` はprojectとして開く。初期状態の空ウィンドウならその場で、それ以外は新規ウィンドウへ読み込む。
 - 副作用:
   - 複数ファイルの順序付き読み込みが発生する。
   - projectは1回のdropにつき1ファイル。他のassetとの混在や複数projectの同時dropは、全件を読み込まず通知する。
@@ -196,6 +196,7 @@ JSONはLUT等へ作用する前にprojectのformat/versionとmodels配列を確�
 
 - 意図:
   - project fileを読み込む。
+  - [PMM](../pmm-import.md) は読み取り専用で取り込み、次の保存ではネイティブ形式の保存先を選ぶ。
 - 入力:
   - `source`: `button` / `shortcut`
   - `payload`: なし

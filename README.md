@@ -7,6 +7,7 @@ v0.2.5 adds timeline keys for individual effects. See the [release notes](./docs
 The current source can:
 
 - Load PMX/PMD/BPMX models, `.x` / OBJ / PLY (triangles, points or Gaussian Splats) / STL / SPLAT / SPZ accessories, VMD/BVMD motion, camera motion, and audio
+- Import MikuMikuDance `.pmm` projects (0001 and 0002) and save edits as a new native project
 - Edit bones, morphs, camera, lighting, shadows, gravity, and accessory transforms on a timeline; adjust post effects separately
 - Import built-in and external LUT files (`.3dl`, `.cube`)
 - Export model/camera VMD (beta) and BVMD, VPD poses, still images, numbered PNG sequences, and WebM videos

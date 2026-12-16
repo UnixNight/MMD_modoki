@@ -147,6 +147,8 @@ v0.2 では、操作を直接状態変更へつなぐだけでなく、Action / 
   - 現在のシーン状態をプロジェクト保存形式へ変換する。
 - `src/project/project-importer.ts`
   - 保存済みプロジェクトを読み込み、モデル、モーション、アクセサリ、UI 状態を復元する。
+- `src/project/pmm-import.ts`
+  - [PMM 0001 / 0002](./pmm-import.md) の登録キーと外部素材参照を既存のプロジェクト形式に変換する。
 - `src/project/project-codec.ts`
   - project format の encode / decode。
 - `src/mmd-manager-x-extension.ts`

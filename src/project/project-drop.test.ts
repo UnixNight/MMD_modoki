@@ -26,6 +26,8 @@ describe("project drop routing", () => {
     it("recognizes project extensions and rejects ambiguous combined drops", () => {
         expect(classifyProjectDrop(["scene.MODOKI.JSON"])).toBe("project");
         expect(classifyProjectDrop(["scene.MMDPROJ"])).toBe("project");
+        expect(classifyProjectDrop(["scene.PmM"])).toBe("project");
+        expect(classifyProjectDrop(["scene.pmm", "tofu.pmx"])).toBe("mixed");
         expect(classifyProjectDrop(["tofu.pmx", "motion.vmd"])).toBe("assets");
         expect(classifyProjectDrop(["scene.json", "tofu.pmx"])).toBe("mixed");
         expect(classifyProjectDrop(["a.json", "b.mmdproj"])).toBe("mixed");

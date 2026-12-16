@@ -86,6 +86,7 @@ Available through normal open operations or drag and drop:
 - Camera motion: `.vmd` `.bvmd`
 - Audio: `.mp3` `.wav`
 - Projects: `.mmdproj` / project-format `.json`. Dropping a project opens it in the current window if empty, or in a new window if work is already present.
+- MikuMikuDance projects: use **File → Load Project** or drop one `.pmm` file. Keep the original models, accessories and media available. PMM 0001 needs the original model tables to read the animation. PMM 0002 can skip missing models and their tracks. Save creates a native project and leaves the PMM unchanged. MME effects, animated self-shadow settings and orthographic camera projection are unsupported.
 
 Available from dedicated UI:
 

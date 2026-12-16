@@ -1,5 +1,9 @@
+export function isPmmFilePath(filePath: string): boolean {
+    return /\.pmm$/i.test(filePath);
+}
+
 export function isProjectFilePath(filePath: string): boolean {
-    return /\.(?:mmdproj|json)$/i.test(filePath);
+    return isPmmFilePath(filePath) || /\.(?:mmdproj|json)$/i.test(filePath);
 }
 
 export function classifyProjectDrop(filePaths: readonly string[]): "assets" | "project" | "mixed" {

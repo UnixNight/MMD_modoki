@@ -1,7 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, screen, session, shell, type IpcMainEvent, type Session, type WebContents } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
-import { isProjectFilePath } from './project/project-drop';
+import { isPmmFilePath, isProjectFilePath } from './project/project-drop';
 import { readEffectPackage, readTextWithEffects, writeTextWithEffects } from './external-wgsl/file-store';
 import { installWgslRecovery } from './main/wgsl-recovery';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1578,6 +1578,13 @@ ipcMain.handle(
         return null;
       }
 
+      if (isPmmFilePath(result.filePath)) {
+        await dialog.showMessageBox({
+          type: 'warning',
+          message: 'PMM is read-only. Save your project as .mmdproj or .json.',
+        });
+        return null;
+      }
       await writeTextWithEffects(result.filePath, content);
       return result.filePath;
     } catch (err) {
@@ -1589,7 +1596,7 @@ ipcMain.handle(
 
 ipcMain.handle('file:writeTextToPath', async (_event, filePath: string, content: string): Promise<boolean> => {
   try {
-    if (!filePath || typeof filePath !== 'string') return false;
+    if (!filePath || typeof filePath !== 'string' || isPmmFilePath(filePath)) return false;
     const targetDir = path.dirname(filePath);
     await fs.promises.mkdir(targetDir, { recursive: true });
     await writeTextWithEffects(filePath, content);

@@ -152,7 +152,9 @@ import {
     RUNTIME_RELOAD_PROJECT_STORAGE_KEY,
     type RuntimeReloadProjectState,
 } from "./project/runtime-reload-project-state";
-import { canReuseProjectWindow, classifyProjectDrop, projectDropSnapshot } from "./project/project-drop";
+import { canReuseProjectWindow, classifyProjectDrop, isPmmFilePath, isProjectFilePath, projectDropSnapshot } from "./project/project-drop";
+import { importPmmProject } from "./project/pmm-import";
+import { MAX_PMM_BYTES } from "./project/pmm-reader";
 
 import { EFFECT_TIMELINE_ENABLED, showEffectInEditor } from "./editor/effect-timeline-availability";
 import { FrameGraphInstanceController } from "./ui/frame-graph-instance-controller";
@@ -652,7 +654,7 @@ export class UIController {
     private postFxWgslToonPath: string | null = null;
     private postFxWgslToonText: string | null = null;
     private currentProjectFilePath: string | null = null;
-    private initialProjectDropSnapshot = "";
+    private readonly initialProjectSnapshot: string;
     private projectDropPending = false;
     private lastModelSideTargetValue: string | null = null;
     private suppressNextModelLoadErrorToast = false;
@@ -1168,7 +1170,7 @@ export class UIController {
         this.shortcutEdgeWidthRestore = Math.max(0.01, this.mmdManager.modelEdgeWidth || 1);
         this.applyLocalizedUiState();
         this.refreshViewportBottomBar();
-        this.initialProjectDropSnapshot = projectDropSnapshot(this.buildProjectStateForPersistence());
+        this.initialProjectSnapshot = projectDropSnapshot(this.buildProjectStateForPersistence());
         document.addEventListener("app:locale-changed", this.onLocaleChanged as EventListener);
 
         window.addEventListener("beforeunload", (event) => {
@@ -2254,7 +2256,7 @@ export class UIController {
         }
         if (dropKind === "project") {
             const reuseWindow = canReuseProjectWindow({
-                initialSnapshot: this.initialProjectDropSnapshot,
+                initialSnapshot: this.initialProjectSnapshot,
                 getCurrentProject: () => this.buildProjectStateForPersistence(),
                 filePath: this.currentProjectFilePath,
                 historyRevision: this.commandHistory.getRevision(),
@@ -3696,31 +3698,58 @@ export class UIController {
         await this.loadProject(filePath, undefined, false);
     }
 
+    private async readPmmProject(filePath: string, interactive: boolean) {
+        const api = window.electronAPI;
+        const info = await api.getFileInfo(filePath);
+        if (!info) throw new Error("Cannot open PMM file");
+        if (info.size > MAX_PMM_BYTES) throw new Error("PMM exceeds the 128 MiB import limit");
+        const bytes = await api.readBinaryFile(filePath);
+        if (!bytes) throw new Error("Cannot read PMM file");
+        // Use the untouched startup defaults, never the previous project's effects or assets.
+        return importPmmProject(bytes, filePath, JSON.parse(this.initialProjectSnapshot), {
+            fileExists: api.fileExists,
+            readBinaryFile: api.readBinaryFile,
+            locate: interactive ? async (name, extensions) => {
+                if (!window.confirm(t("dialog.pmm.locate", { name }))) return null;
+                return api.openFileDialog([{ name, extensions }]);
+            } : undefined,
+        });
+    }
+
     private async loadProject(automationPath?: string, permission?: AutomationPermission, propagateError = Boolean(automationPath)): Promise<Record<string, unknown> | void> {
         const filePath = automationPath ?? await window.electronAPI.openFileDialog([
+            { name: "MMD Modoki / MikuMikuDance", extensions: ["mmdproj", "json", "pmm"] },
+            { name: "MikuMikuDance Project", extensions: ["pmm"] },
             { name: "MMD Modoki Project", extensions: ["mmdproj", "json"] },
             { name: "All files", extensions: ["*"] },
         ]);
         if (!filePath) return;
 
+        const pmm = isPmmFilePath(filePath);
         this.setStatus("Loading project...", true);
         try {
-            const text = await window.electronAPI.readTextFile(filePath);
-            if (!text) {
-                this.setStatus("Project load failed", false);
-                this.showToast("Failed to read project file", "error");
-                if (propagateError) throw new AutomationError("ASSET_LOAD_FAILED");
-                return;
-            }
-
             let parsed: unknown;
-            try {
-                parsed = JSON.parse(text);
-            } catch {
-                this.setStatus("Project load failed", false);
-                this.showToast("Project JSON parse failed", "error");
-                if (propagateError) throw new AutomationError("INVALID_PROJECT");
-                return;
+            let importWarnings: string[] = [];
+            if (pmm) {
+                const imported = await this.readPmmProject(filePath, !permission);
+                parsed = imported.project;
+                importWarnings = imported.warnings;
+            } else {
+                const text = await window.electronAPI.readTextFile(filePath);
+                if (!text) {
+                    this.setStatus("Project load failed", false);
+                    this.showToast("Failed to read project file", "error");
+                    if (propagateError) throw new AutomationError("ASSET_LOAD_FAILED");
+                    return;
+                }
+                try {
+                    parsed = JSON.parse(text);
+                } catch {
+                    this.setStatus("Project load failed", false);
+                    this.showToast("Project JSON parse failed", "error");
+                    if (propagateError) throw new AutomationError("INVALID_PROJECT");
+                    return;
+                }
             }
 
             if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new AutomationError("INVALID_PROJECT");
@@ -3789,10 +3818,14 @@ export class UIController {
             }
 
             if (permission) await assertAutomationPermission(permission);
+            // Restore can replace the scene before a model loader rejects. Never target
+            // the previous project's path for a partially restored PMM.
+            if (pmm) this.currentProjectFilePath = null;
             const result = await this.mmdManager.importProjectState(parsed);
+            result.warnings.push(...importWarnings);
             this.commandHistory.clear("project-load");
             this.pendingCameraTransformCommand = null;
-            this.currentProjectFilePath = filePath;
+            if (!pmm) this.currentProjectFilePath = filePath;
 
             this.postFxWgslToonPath = resolvedWgslToonPath;
             this.postFxWgslToonText = resolvedWgslToonText;
@@ -3804,6 +3837,7 @@ export class UIController {
                 this.mmdManager.postEffectLutEnabled = false;
             }
             this.applyOutputProjectState(parsedProject.output);
+            if (pmm) this.exportUiController?.syncFrameRangeFromTimeline();
             if (externalLutWarning) {
                 result.warnings.push(externalLutWarning);
             }
@@ -3814,14 +3848,16 @@ export class UIController {
             this.refreshUiAfterProjectImport(parsedProject.lighting);
 
             if (result.warnings.length > 0) {
+                if (pmm) window.electronAPI.logWarn("project", "PMM import warnings", { filePath, warnings: result.warnings });
                 this.setStatus("Project loaded (with warnings)", false);
                 this.showToast(
-                    `Project loaded (${result.loadedModels} models, ${result.warnings.length} warnings)`,
+                    pmm ? t("dialog.pmm.warnings", { count: result.warnings.length })
+                        : `Project loaded (${result.loadedModels} models, ${result.warnings.length} warnings)`,
                     "info",
                 );
             } else {
                 this.setStatus("Project loaded", false);
-                this.showToast(`Project loaded (${result.loadedModels} models)`, "success");
+                this.showToast(pmm ? t("dialog.pmm.imported") : `Project loaded (${result.loadedModels} models)`, "success");
             }
             return { filePath, loadedModels: result.loadedModels, warningCount: result.warnings.length };
         } catch (err: unknown) {
@@ -3834,7 +3870,7 @@ export class UIController {
 
     private async loadFileFromDialog(): Promise<void> {
         const filePath = await window.electronAPI.openFileDialog([
-            { name: "Supported files", extensions: [...MODEL_FILE_EXTENSIONS, "vmd", "bvmd", "vpd", "mp3", "wav", "ogg", ...BACKGROUND_MEDIA_EXTENSIONS, "hdr", "env", "dds"] },
+            { name: "Supported files", extensions: [...MODEL_FILE_EXTENSIONS, "pmm", "vmd", "bvmd", "vpd", "mp3", "wav", "ogg", ...BACKGROUND_MEDIA_EXTENSIONS, "hdr", "env", "dds"] },
             { name: "All files", extensions: ["*"] },
         ]);
 
@@ -3900,6 +3936,10 @@ export class UIController {
     private async loadFileByPath(filePath: string, source: "dialog" | "drop"): Promise<void> {
         const ext = this.getFileExtension(filePath);
         switch (ext) {
+            case "pmm":
+                // Opening an asset should preserve any work already in this window.
+                await this.loadDroppedFiles([filePath]);
+                return;
             case "hdr":
             case "env":
             case "dds":
@@ -9253,7 +9293,7 @@ export class UIController {
     }
 
     public async runAutomationUiOperation(operation: AutomationUiOperation, permission: AutomationPermission, jobContext: AutomationJobContext): Promise<Record<string, unknown>> {
-        if (operation.kind === "loadProject" && !/\.(json|mmdproj)$/i.test(operation.filePath)) throw new AutomationError("INVALID_PROJECT");
+        if (operation.kind === "loadProject" && !isProjectFilePath(operation.filePath)) throw new AutomationError("INVALID_PROJECT");
         return runAutomationUiOperation({
             permission,
             manager: this.mmdManager,
