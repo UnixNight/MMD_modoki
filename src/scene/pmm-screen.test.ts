@@ -13,6 +13,27 @@ it("recognizes standalone screen.bmp and crops a 4:3 rectangle only in mode 2", 
     expect(pmmScreenRect(2, 800, 800)).toEqual({ x: 0, y: 100, w: 800, h: 600 });
 });
 
+it("lights an X floor from above in PMM mode and keeps authored normals", async () => {
+    const engine = new NullEngine();
+    try {
+        const scene = new Scene(engine);
+        vi.spyOn(engine, "createCanvas").mockImplementation(() => ({
+            getContext: () => ({ fillRect: vi.fn(), createLinearGradient: () => ({ addColorStop: vi.fn() }) }),
+        }) as unknown as ReturnType<NullEngine["createCanvas"]>);
+        const normal = async (pmm: boolean, explicit = "") => {
+            const source = `xof 0303txt 0032
+            Mesh Floor { 3; 0;0;0;, 0;0;1;, 1;0;0;; 1; 3;0,1,2;; ${explicit} }`;
+            const floor = await loadXIntoScene(scene, source, "file:///sample/", undefined, pmm);
+            return Array.from(floor.meshes[0].getVerticesData("normal") ?? []).slice(0, 3);
+        };
+        expect(await normal(true)).toEqual([0, 1, 0]);
+        expect(await normal(false)).toEqual([0, -1, 0]);
+        expect(await normal(true, "MeshNormals { 1; 1;0;0;; 1; 3;0,0,0;; }")).toEqual([1, 0, 0]);
+    } finally {
+        engine.dispose();
+    }
+});
+
 it("shares screen capture between X accessories and releases it with the last mesh", async () => {
     const engine = new NullEngine();
     try {

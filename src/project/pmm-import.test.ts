@@ -54,6 +54,7 @@ describe("PMM project conversion", () => {
         expect(keys.lightAnimation.directions).toEqual([-0.5, -1, 0.5, 0, -1, 0]);
         expect(keys.gravityAnimation.frameNumbers).toEqual([0, 12]);
         expect(project.physics.gravityAcceleration).toBe(60);
+        expect(project.physics.pmmPhysics).toBe(true);
         expect(keys.gravityAnimation.baseAcceleration).toBeCloseTo(98);
         expect(keys.gravityAnimation.accelerations[0]).toBeCloseTo(98);
         expect(keys.gravityAnimation.accelerations[1]).toBe(60);

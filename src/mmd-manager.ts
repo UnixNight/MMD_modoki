@@ -447,6 +447,8 @@ import {
     withPerFrameCsmDepthBounds,
 } from "./scene/light-shadow-controller";
 import { shouldEnableShadowSampling } from "./scene/shadow-caster-runtime-state";
+import { pmmSelfShadowAt, type PmmShadows } from "./scene/pmm-shadow-state";
+import { PmmGroundShadow } from "./scene/pmm-ground-shadow";
 import {
     readExistingSubMeshEffectReadiness,
     refreshMeshBoundingInfoForRenderStability,
@@ -883,6 +885,7 @@ import { MmdMaterialRenderMethod } from "babylon-mmd/esm/Loader/materialBuilderB
 import { MmdPluginMaterial as MmdStandardShaderPluginGLSL } from "babylon-mmd/esm/Loader/Shaders/mmdStandard";
 import { MmdPluginMaterial as MmdStandardShaderPluginWGSL } from "babylon-mmd/esm/Loader/ShadersWGSL/mmdStandard";
 import { separateSphereLighting } from "./render/pmm-sphere-lighting";
+import { pmmAfterSphere, pmmMaterialLighting, preparePmmDefines, setPmmLightingMode } from "./render/pmm-material";
 import { MmdModelLoader } from "babylon-mmd/esm/Loader/mmdModelLoader";
 import { PathNormalize } from "babylon-mmd/esm/Loader/Util/pathNormalize";
 import { RegisterDxBmpTextureLoader } from "babylon-mmd/esm/Loader/registerDxBmpTextureLoader";
@@ -1629,9 +1632,16 @@ toonContactAo=0.0;
                     }
 
                     if (!value.includes(target)) continue;
-                    codeMap[key] = applyWithoutToonTexture
+                    const regular = applyWithoutToonTexture
                         ? replacementBlock
                         : (codeMap[key] as string).replace(target, replacementBlock);
+                    // PMM samples its ramp once after the light loop, including the ambient term.
+                    codeMap[key] = `#if defined(PMM_MODEL) || defined(PMM_ACCESSORY)
+diffuseBase+=info.diffuse;
+#else
+${regular}
+#endif
+`;
                 }
 
                 if (isWgsl && typeof codeMap["CUSTOM_FRAGMENT_DEFINITIONS"] === "string") {
@@ -1701,7 +1711,11 @@ color.rgb*=(1.0-toonContactAoApplied);
                 if (typeof codeMap["CUSTOM_FRAGMENT_BEFORE_FOG"] === "string") {
                     const beforeFog = separateSphereLighting(codeMap["CUSTOM_FRAGMENT_BEFORE_FOG"], isWgsl);
                     if (!beforeFog.includes("toonFinalOverrideMix")) {
-                        codeMap["CUSTOM_FRAGMENT_BEFORE_FOG"] = `${beforeFog}
+                        const material = (this as { _material?: Material })._material;
+                        const ubo = material?.getScene().getEngine().supportsUniformBuffers;
+                        codeMap["CUSTOM_FRAGMENT_BEFORE_FOG"] = `${pmmMaterialLighting(isWgsl, ubo)}
+${beforeFog}
+${pmmAfterSphere(isWgsl)}
 ${beforeFogAppendBlock}
 `;
                     }
@@ -1739,6 +1753,10 @@ ${beforeFogAppendBlock}
 
                 const defines = args[0] as MaterialDefines | undefined;
                 if (!defines || typeof defines !== "object") return;
+                const material = (this as { _material?: object })._material;
+                preparePmmDefines(defines, material, Boolean(isWgsl && material
+                    && (MmdManager.externalWgslToonFragmentByMaterial.has(material)
+                        || MmdManager.presetWgslToonFragmentByMaterial.has(material))));
                 if (isWgsl) {
                     defines.MMD_CONTACT_AO = MmdManager.toonContactAoEnabled;
                 } else {
@@ -1934,6 +1952,7 @@ ${beforeFogAppendBlock}
         true,
     );
     private physicsMaxSubSteps = PhysicsRuntimeController.normalizeMaxSubSteps(0);
+    pmmPhysics = false;
     private manualPlaybackFrameCursor = 0;
     private lastRenderTimestampMs = performance.now();
     private nextRenderDueTimestampMs = performance.now();
@@ -2151,6 +2170,9 @@ ${beforeFogAppendBlock}
     private lightColorTemperatureKelvin = 6500;
     private lightColorScaleValue = new Color3(1, 1, 1);
     pmmLighting = false;
+    pmmShadows?: PmmShadows;
+    private pmmSelfShadowActive = true;
+    private pmmGroundShadow?: PmmGroundShadow;
     private lightFlatStrengthValue = 0;
     private lightFlatColorInfluenceValue = 0.35;
     private shadowGroundColorValue = new Color3(0.5, 0.5, 0.5);
@@ -4620,6 +4642,11 @@ ${beforeFogAppendBlock}
     }
 
     private applyModelShadowCasterState(entry: SceneModelEntry): void {
+        if (this.pmmLighting && entry.materialPipeline !== "pbr-standard") {
+            for (const mesh of entry.renderMeshes) {
+                mesh.receiveShadows = entry.castShadow && (entry.standardReceiveShadows?.get(mesh) ?? true);
+            }
+        }
         for (const mesh of entry.shadowCasterMeshes) {
             if (this.shadowEnabled && entry.castShadow) {
                 this.shadowGenerator.addShadowCaster(mesh, true);
@@ -4630,6 +4657,11 @@ ${beforeFogAppendBlock}
     }
 
     private applyShadowCasterStateToAllModels(): void {
+        if (this.pmmShadows?.ground) {
+            this.pmmGroundShadow ??= new PmmGroundShadow(this.scene);
+            this.pmmGroundShadow.sync(this.sceneModels.flatMap(entry => entry.renderMeshes),
+                this.pmmShadows.ground, this.getSerializedLightDirection());
+        }
         for (const entry of this.sceneModels) {
             this.applyModelShadowCasterState(entry);
         }
@@ -4645,7 +4677,7 @@ ${beforeFogAppendBlock}
         const renderList = shadowMap?.renderList;
         const explicitCasterCount = Array.isArray(renderList) ? renderList.length : null;
         const runtimeEnabled = shouldEnableShadowSampling(
-            this.shadowEnabled,
+            this.shadowEnabled && this.pmmSelfShadowActive,
             explicitCasterCount,
         );
 
@@ -6921,6 +6953,13 @@ ${beforeFogAppendBlock}
     }
 
     private evaluateLightAndAccessories(normalizedFrame: number): void {
+        if (this.pmmShadows?.keys.length) {
+            const enabled = pmmSelfShadowAt(this.pmmShadows.keys, normalizedFrame);
+            if (enabled !== this.pmmSelfShadowActive) {
+                this.pmmSelfShadowActive = enabled;
+                this.syncShadowSamplingWithCasterList();
+            }
+        }
         this.evaluateAccessoryTransformKeyframes(normalizedFrame);
         if (this.lightSceneTrack?.keyframes.length && this.lastEvaluatedLightSceneFrame !== normalizedFrame) {
             this.lastEvaluatedLightSceneFrame = normalizedFrame;
@@ -8901,6 +8940,10 @@ ${beforeFogAppendBlock}
         if (this.modelExternalParentPhysicsHookedRuntimes.has(runtime)) return;
         const originalBeforePhysics = runtime.beforePhysics.bind(runtime);
         runtime.beforePhysics = (deltaTime: number): void => {
+            // A parented model needs the full scene pass to compose its parent.
+            if (this.pmmPhysics && !this.sceneModels.some(entry => entry.externalParent)) {
+                this.physicsController.advancePmmPhysicsBeforeAnimation(deltaTime);
+            }
             originalBeforePhysics(deltaTime);
             this.applyModelExternalParentInputsBeforePhysics();
         };
@@ -10118,7 +10161,7 @@ ${beforeFogAppendBlock}
             if (!("toonTexture" in mat)) continue;
             // Original MMD adds the PMD/PMX ambient term independently of the
             // animated light. Multiplying both by that light loses dark scenes.
-            if (this.pmmLighting && mat instanceof MmdStandardMaterial) mat.applyAmbientColorToDiffuse = false;
+            if (this.pmmLighting && mat instanceof MmdStandardMaterial) setPmmLightingMode(mat, "model");
             const toonTexture = mat.toonTexture as Texture | null | undefined;
             if (toonTexture) {
                 toonTexture.wrapU = Texture.CLAMP_ADDRESSMODE;
@@ -10339,6 +10382,8 @@ ${beforeFogAppendBlock}
         this.syncBackgroundVideoFrame(true);
         if (!this.getPhysicsEnabled()) {
             this.applyPhysicsStateToAllModels();
+        } else if (this.pmmPhysics && this._currentFrame === 0) {
+            this.physicsController.settlePmmPhysics();
         }
         this.syncScenePhysicsSimulationState();
         this.physicsController.syncBulletEvaluationTypeForPlayback(true);
@@ -10381,12 +10426,19 @@ ${beforeFogAppendBlock}
         this.refreshActiveRuntimeAnimationHandles();
         this._currentFrame = 0;
         this.evaluateSceneTracksAtFrame(0);
+        const settle = this.shouldSettlePmmPhysics();
+        if (settle) this.applyPhysicsStateToAllModels();
         this.mmdRuntime.seekAnimation(0, true);
         this.applyActiveModelPropertyPreview(0);
         this.syncViewportCameraFromMmdCameraAfterSeek();
-        this.applyPhysicsStateToAllModels();
+        if (settle) this.physicsController.settlePmmPhysics();
+        else this.applyPhysicsStateToAllModels();
         this.syncBackgroundVideoFrame(true);
         this.onFrameUpdate?.(0, this._totalFrames);
+    }
+
+    private shouldSettlePmmPhysics(): boolean {
+        return this.pmmPhysics && !this.externalPlaybackSimulationEnabled && this.physicsController.canSettlePmmPhysics();
     }
 
     seekTo(frame: number): void {
@@ -10402,10 +10454,16 @@ ${beforeFogAppendBlock}
         // Explicit seeks restore keys even if project loading changed the scene at this frame.
         this.evaluateAccessoryTransformKeyframes(this._currentFrame, true);
         this.evaluateSceneTracksAtFrame(this._currentFrame);
+        // Set up simulation before evaluating the PMM keys. Doing this after
+        // the seek would re-enable bodies disabled by the animation.
+        const settle = this.shouldSettlePmmPhysics();
+        if (settle && !this._isPlaying) this.applyPhysicsStateToAllModels();
         this.mmdRuntime.seekAnimation(this._currentFrame, true);
         this.applyActiveModelPropertyPreview(this._currentFrame);
         this.syncViewportCameraFromMmdCameraAfterSeek();
-        if (!this._isPlaying && this.getPhysicsEnabled()) {
+        if (settle) {
+            this.physicsController.settlePmmPhysics();
+        } else if (!this._isPlaying && this.getPhysicsEnabled()) {
             this.applyPhysicsStateToAllModels();
         }
         if (this.manualPlaybackWithoutAudio) {
@@ -10426,7 +10484,7 @@ ${beforeFogAppendBlock}
 
         this.resetBoneGizmoInteraction();
         this.seekTo(frame);
-        this.stabilizePhysicsAfterHardSeek();
+        if (!this.shouldSettlePmmPhysics()) this.stabilizePhysicsAfterHardSeek();
         this.updateBoneGizmoTarget();
 
         if (wasPlaying) {
@@ -10823,6 +10881,10 @@ ${beforeFogAppendBlock}
 
     private clearProjectForImport(): void {
         this.pause();
+        this.pmmShadows = undefined;
+        this.pmmSelfShadowActive = true;
+        this.pmmGroundShadow?.dispose();
+        this.pmmGroundShadow = undefined;
         this.clearExternalEnvironmentLightingSource();
         this.frameGraphPostEffectStackIdsValue = [];
         this.frameGraphPostEffectStackEnabledValue.clear();
@@ -14458,7 +14520,8 @@ ${beforeFogAppendBlock}
 
     /** Set directional light direction from editor XYZ vector. */
     setLightDirection(x: number, y: number, z: number): void {
-        return setLightDirectionImpl(this, x, y, z);
+        setLightDirectionImpl(this, x, y, z);
+        this.pmmGroundShadow?.setDirection(this.getSerializedLightDirection());
     }
 
     /** Current normalized directional light vector. */
@@ -16945,6 +17008,7 @@ ${beforeFogAppendBlock}
     }
 
     dispose(): void {
+        this.pmmGroundShadow?.dispose();
         this.effectPlaybackPreparation.cancel();
         this.disposeWebGpuValidationMonitor?.();
         this.disposeWebGpuValidationMonitor = null;

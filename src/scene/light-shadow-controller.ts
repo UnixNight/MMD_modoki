@@ -862,12 +862,13 @@ export function getSerializedLightDirection(host: LightShadowHost): Vector3 {
 export function applyLightColorTemperature(host: LightShadowHost): void {
     if (!host.dirLight || !host.hemiLight) return;
 
-    const color = kelvinToColor(host.lightColorTemperatureKelvin);
     // One lighting mode per scene. Loaded project mode takes precedence over
     // the next-import preference; mixed material pipelines are not handled here.
     const pipeline = host.getMmdMaterialPipelinePreset?.() ?? host.sceneModels[0]?.materialPipeline;
     const maximum = pipeline === "pbr-standard" ? 2 : 1;
     const pmm = host.pmmLighting && pipeline !== "pbr-standard";
+    const color = pmm && host.lightColorTemperatureKelvin === 6500
+        ? Color3.White() : kelvinToColor(host.lightColorTemperatureKelvin);
     const channel = (value: number) => Math.min(maximum, clampLightColorScale(value) * (pmm ? 0.5 : 1));
     const lightScale = new Color3(
         channel(host.lightColorScaleValue.r),

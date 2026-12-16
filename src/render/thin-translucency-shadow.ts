@@ -1,6 +1,7 @@
 import { ShaderStore } from "@babylonjs/core/Engines/shaderStore";
 import type { Material } from "@babylonjs/core/Materials/material";
 import type { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
+import { pmmAccessoryCaster } from "./pmm-material";
 import { shadowMapVertexShader as glslVertex } from "@babylonjs/core/Shaders/shadowMap.vertex";
 import { shadowMapPixelShader as glslFragment } from "@babylonjs/core/Shaders/shadowMap.fragment";
 import { shadowMapVertexNormalBias as glslBias } from "@babylonjs/core/Shaders/ShadersInclude/shadowMapVertexNormalBias";
@@ -35,12 +36,20 @@ export function configureThinTranslucencyShadow(generator: ShadowGenerator): voi
     }
     generator.customShaderOptions = { shaderName: name, uniforms: ["mmdThinCaster", "mmdThinWorldTexel"] };
     let thinCaster = false;
+    let solidPmmCaster = false;
     generator.customAllowRendering = subMesh => {
         const material = subMesh.getMaterial();
         thinCaster = material !== null && thinMaterials.has(material);
-        return true;
+        const accessory = pmmAccessoryCaster(material);
+        solidPmmCaster = accessory === "solid";
+        return accessory !== "skip";
     };
     generator.onBeforeShadowMapRenderObservable.add(effect => {
+        // Babylon binds mesh.visibility * material.alpha just before this
+        // callback. Keep the fade in the color pass only for PMM X casters.
+        if (solidPmmCaster && effect.defines.includes("#define SM_SOFTTRANSPARENTSHADOW 1")) {
+            effect.setFloat2("softTransparentShadowSM", 1, 0);
+        }
         effect.setFloat("mmdThinCaster", thinCaster ? 1 : 0);
         // Directional-light orthographic projection: convert a shadow texel to
         // world units for this cascade. Include the PCF footprint at a grazing

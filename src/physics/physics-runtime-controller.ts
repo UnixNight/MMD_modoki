@@ -11,6 +11,8 @@ import { MmdRuntime } from "babylon-mmd/esm/Runtime/mmdRuntime";
 import { MmdWasmRuntime } from "babylon-mmd/esm/Runtime/Optimized/mmdWasmRuntime";
 import type { IMmdWasmInstance } from "babylon-mmd/esm/Runtime/Optimized/mmdWasmInstance";
 import { logError, logInfo, logWarn, toLogErrorData } from "../app-logger";
+import { PhysicsModelController } from "./physics-model-controller";
+import { advancePmmPhysics } from "./pmm-physics";
 
 export type PhysicsSimulationRateHz = 60;
 export type PhysicsBackend = "none" | "bullet-mpr" | "bullet-spr" | "wasm-mpr";
@@ -77,6 +79,8 @@ export class PhysicsRuntimeController {
     private readonly onError?: (message: string) => void;
     private readonly wrappedWasmPhysicsClocks = new WeakSet<object>();
     private bulletPhysicsRuntime: MultiPhysicsRuntime | null = null;
+    private pmmRemainingDeltaMs: number | undefined;
+    private pmmLiveSeekPending = false;
     private physicsRuntime: MmdBulletPhysics | null = null;
     private floorCollisionBody: BulletFloorCollisionBody | null = null;
     private available = false;
@@ -301,6 +305,41 @@ export class PhysicsRuntimeController {
         this.setBulletEvaluationType(PhysicsRuntimeEvaluationType.Immediate, "seek");
     }
 
+    public canSettlePmmPhysics(): boolean {
+        return this.getEnabled() && this.bulletPhysicsRuntime !== null && this.runtime instanceof MmdRuntime;
+    }
+
+    public advancePmmPhysicsBeforeAnimation(deltaMs: number): void {
+        this.pmmRemainingDeltaMs = undefined;
+        // Let the normal runtime drain the queued initialization before
+        // sampling any more intermediate poses after a live seek.
+        if (this.pmmLiveSeekPending) {
+            this.pmmLiveSeekPending = false;
+            return;
+        }
+        const bullet = this.bulletPhysicsRuntime;
+        if (!bullet || !this.getEnabled() || !(this.runtime instanceof MmdRuntime)) return;
+        const remaining = advancePmmPhysics(this.runtime, deltaMs, ms => bullet.afterAnimations(ms));
+        if (remaining < deltaMs) this.pmmRemainingDeltaMs = remaining;
+    }
+
+    /** Apply a freshly sought pose once before it can impart velocity to hair or cloth. */
+    public settlePmmPhysics(): void {
+        const bullet = this.bulletPhysicsRuntime;
+        const runtime = this.runtime;
+        if (!bullet || !this.getEnabled() || !(runtime instanceof MmdRuntime)) return;
+        runtime.initializeAllMmdModelsPhysics(false);
+        // Do not advance audio or the animation clock inside an in-flight seek.
+        this.pmmLiveSeekPending = runtime.isAnimationPlaying;
+        if (this.pmmLiveSeekPending) return;
+        runtime.beforePhysics(0);
+        bullet.afterAnimations(DEFAULT_PHYSICS_DELTA_MS);
+        // Bullet's temporary kinematic reset can record the whole jump as
+        // velocity. Clear it after the reset step, before the first dynamic one.
+        for (const model of runtime.models) PhysicsModelController.clearPmmSeekVelocity(model);
+        runtime.afterPhysics();
+    }
+
     public getBackendLabel(): PhysicsBackendLabel {
         if (!this.available) {
             return "Off";
@@ -514,7 +553,8 @@ export class PhysicsRuntimeController {
     private installBulletStepTiming(runtime: MultiPhysicsRuntime): void {
         const originalAfterAnimations = runtime.afterAnimations.bind(runtime);
         runtime.afterAnimations = (deltaTime: number): void => {
-            const delta = this.normalizePhysicsDeltaMs(deltaTime);
+            const delta = this.normalizePhysicsDeltaMs(this.pmmRemainingDeltaMs ?? deltaTime);
+            this.pmmRemainingDeltaMs = undefined;
             const startMs = performance.now();
             try {
                 originalAfterAnimations(delta.usedMs);

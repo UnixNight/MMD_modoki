@@ -151,7 +151,7 @@ export function readPmmModel(r: PmmReader, legacy?: PmmLegacyModel): PmmModel {
     if (!legacy) {
         r.skip(1); // Additive blending
         edgeScale = r.f32();
-        castsShadow = r.u8() !== 0;
+        castsShadow = r.u8() === 1; // Per-model self-shadow, independent of projected ground shadows
         r.skip(1); // Calculation order
     }
     return {

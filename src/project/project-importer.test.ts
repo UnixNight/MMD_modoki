@@ -984,6 +984,26 @@ describe("importProjectState", () => {
         expect(host.modelEdgeUniformWidthEnabled).toBe(false);
     });
 
+    it("selects PMM shadow sampling before the first model can render", async () => {
+        const host = createHost();
+        const project = createProject();
+        project.lighting.pmmLighting = true;
+        project.lighting.pmmShadows = { keys: [] };
+        project.scene.models = [{ path: "fixture.pmx", visible: true, motionImports: [] }];
+        await importProjectState(host as unknown as Parameters<typeof importProjectState>[0], project);
+        expect(host.setShadowEnabled).toHaveBeenNthCalledWith(1, false);
+        expect(host.setShadowEnabled.mock.invocationCallOrder[0]).toBeLessThan(host.loadPMX.mock.invocationCallOrder[0]);
+    });
+
+    it("restores PMM physics only for opted-in projects, including after loading a native file", async () => {
+        const host = createHost() as unknown as Parameters<typeof importProjectState>[0];
+        const project = createProject();
+        await importProjectState(host, { ...project, physics: { ...project.physics, pmmPhysics: true } });
+        expect(host.pmmPhysics).toBe(true);
+        await importProjectState(host, project);
+        expect(host.pmmPhysics).toBe(false);
+    });
+
     it("restores physics floor collision setting with a legacy-on default", async () => {
         const host = createHost();
         await importProjectState(host, createProject({

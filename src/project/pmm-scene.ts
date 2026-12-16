@@ -61,11 +61,9 @@ function readGravity(r: PmmReader) {
 }
 
 function readShadowTrack(r: PmmReader) {
-    // MMD's self-shadow range is not the editor's world-space shadow distance.
-    r.skip(18);
-    const count = r.count(22, 100_000);
-    r.skip(count * 22);
-    return count;
+    // Both values are held until the next key. Distance is MMD's projection
+    // scale (UI range = 10000 - distance * 100000), unrelated to Babylon maxZ.
+    return readTrack(r, 18, () => ({ mode: r.u8(), distance: r.f32() }));
 }
 
 function readSettings(r: PmmReader) {
@@ -85,14 +83,17 @@ function readSettings(r: PmmReader) {
     const imageEnabled = Boolean(r.u8());
     r.skip(1);
     const grid = Boolean(r.u8());
-    r.skip(5); // ground shadow, FPS cap
+    const groundShadowEnabled = Boolean(r.u8());
+    r.skip(4); // FPS cap
     const screenCaptureMode = r.i32();
-    return { currentFrame, loop, fromCurrentFrame, start, end, grid, screenCaptureMode, audio: audioEnabled ? audio : "",
-        video: videoEnabled ? video : "", image: imageEnabled ? image : "" };
+    return { currentFrame, loop, fromCurrentFrame, start, end, grid, groundShadowEnabled, screenCaptureMode,
+        audio: audioEnabled ? audio : "", video: videoEnabled ? video : "", image: imageEnabled ? image : "" };
 }
 
 function readModernTail(r: PmmReader, modelCount: number) {
-    r.skip(9); // accessory split, ground shadow brightness and blending
+    r.skip(4); // accessory split
+    const groundShadowBrightness = r.f32();
+    const groundShadowBlendEnabled = r.u8() === 1;
     const physics = r.u8();
     const gravity = readGravity(r);
     const gravityKeys = readTrack(r, 34, () => {
@@ -100,8 +101,10 @@ function readModernTail(r: PmmReader, modelCount: number) {
         r.skip(4);
         return { acceleration: r.f32(), direction: vector(r), noise };
     });
-    r.skip(5); // self shadow enabled and range
-    const shadowKeys = readShadowTrack(r);
+    // The View menu switch is independent of the mode on the active key.
+    const selfShadowEnabled = Boolean(r.u8());
+    const selfShadowDistance = r.f32();
+    const selfShadowKeys = readShadowTrack(r);
     r.skip(12); // edge color
     const black = Boolean(r.u8());
     r.skip(8 + 64 + 2); // viewport camera follow, matrix, flags
@@ -109,34 +112,44 @@ function readModernTail(r: PmmReader, modelCount: number) {
     r.skip(4); // jump-to field
     // MMD 9.24+ optionally appends a frame-selection state per model.
     if (r.remaining && r.u8() === 1) r.skip(5 * modelCount);
-    return { physics, gravity, gravityKeys, shadowKeys, black, floor };
+    return { physics, gravity, gravityKeys, groundShadowBrightness, groundShadowBlendEnabled,
+        selfShadowEnabled, selfShadowDistance, selfShadowKeys, black, floor };
 }
 
 function readLegacyTail(r: PmmReader, models: PmmModel[], accessories: ReturnType<typeof readAccessory>[], camera: ReturnType<typeof readCamera>) {
     const result: ReturnType<typeof readModernTail> = {
         physics: 0, gravity: { acceleration: 9.8, direction: [0, -1, 0], noise: false },
-        gravityKeys: [], shadowKeys: 0, black: false, floor: true,
+        gravityKeys: [], groundShadowBrightness: 1, groundShadowBlendEnabled: false,
+        selfShadowEnabled: false, selfShadowDistance: 0.01125, selfShadowKeys: [], black: false, floor: true,
     };
     // 0001 grew in stages. Each extension may be absent in older saves.
     const more = () => r.remaining > 0 && r.u8() === 1;
     if (!r.remaining) return result;
-    r.skip(8 + models.length); // split, shadow brightness, model blend flags
+    r.skip(4); // accessory split
+    result.groundShadowBrightness = r.f32();
+    r.skip(models.length); // model blend flags
     for (const accessory of [...accessories].sort((a, b) => a.slot - b.slot)) accessory.additive = r.u8() === 1;
     if (!r.remaining) return result;
     const commonEdgeScale = r.f32();
     for (const model of models) model.edgeScale = commonEdgeScale;
-    r.skip(1); // ground shadow blend
+    result.groundShadowBlendEnabled = r.u8() === 1;
     if (!more()) return result;
     // MMD enumerates occupied model slots, independently of draw order.
-    for (const model of [...models].sort((a, b) => a.slot - b.slot)) model.edgeScale = r.f32();
+    const bySlot = [...models].sort((a, b) => a.slot - b.slot);
+    for (const model of bySlot) model.edgeScale = r.f32();
     if (!more()) return result;
     result.physics = r.u8();
     result.gravity = readGravity(r);
     if (!more()) return result;
-    r.skip(5);
-    for (const model of models) model.castsShadow = Boolean(r.u8());
+    const mode = r.u8();
+    result.selfShadowEnabled = mode !== 0;
+    result.selfShadowDistance = r.f32();
+    for (const model of bySlot) model.castsShadow = r.u8() === 1;
+    // Early saves supplied only the current mode and distance. MMD initializes
+    // key zero from those fields, then replaces it if a full track follows.
+    result.selfShadowKeys = [{ slot: 0, frame: 0, mode, distance: result.selfShadowDistance }];
     if (!more()) return result;
-    result.shadowKeys = readShadowTrack(r);
+    result.selfShadowKeys = readShadowTrack(r);
     if (!more()) return result;
     r.skip(12);
     if (!more()) return result;

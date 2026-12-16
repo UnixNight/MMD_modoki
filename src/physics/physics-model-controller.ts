@@ -1122,6 +1122,11 @@ export class PhysicsModelController {
         });
     }
 
+    public static clearPmmSeekVelocity(model: MmdModel): void {
+        const physicsModel = (model as unknown as PhysicsModelInternal)._physicsModel;
+        if (physicsModel) PhysicsModelController.clearPhysicsModelVelocities(physicsModel);
+    }
+
     private static clearPhysicsModelVelocities(physicsModel: ClassicPhysicsModelLike | BulletPhysicsModelLike): void {
         const zero = Vector3.Zero();
         const bundle = (physicsModel as BulletPhysicsModelLike)._bundle;

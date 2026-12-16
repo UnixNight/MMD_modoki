@@ -119,7 +119,13 @@ export async function importPmmProject(
         };
     }
     if (scene.camera.some(k => k.orthographic)) warnings.push("Orthographic camera keys use perspective");
-    if (scene.shadowKeys) warnings.push("Animated MMD self-shadow settings were skipped");
+    // The View menu switch and the timeline's shadow mode are independent.
+    // Their distance is a projection parameter, not Babylon's shadow camera maxZ.
+    const shadowKeys = scene.selfShadowKeys;
+    const shadowEnabled = scene.selfShadowEnabled && (shadowKeys.length !== 1 || shadowKeys[0].mode !== 0);
+    if (shadowKeys.some(k => k.mode === 2 || k.distance !== shadowKeys[0].distance)) {
+        warnings.push("MMD self-shadow projection and distance use the editor's shadow camera");
+    }
     if (scene.gravity.noise || scene.gravityKeys.some(k => k.noise)) warnings.push("Gravity noise was skipped");
 
     const accessories: MmdModokiProjectFile["accessories"] = [];
@@ -193,9 +199,17 @@ export async function importPmmProject(
         lighting: {
             ...defaults.lighting, ...savedLight.direction, lightColor: savedLight.color,
             pmmLighting: true, intensity: 1, ambientIntensity: 0, temperatureKelvin: 6500,
+            shadowEnabled,
+            pmmShadows: {
+                ground: scene.groundShadowEnabled ? {
+                    brightness: scene.groundShadowBrightness, blendEnabled: scene.groundShadowBlendEnabled,
+                } : undefined,
+                keys: shadowKeys.length > 1
+                    ? shadowKeys.map(k => ({ frame: k.frame, enabled: k.mode !== 0 })) : [],
+            },
         },
         physics: {
-            ...defaults.physics, enabled: scene.physics !== 0, floorCollisionEnabled: scene.floor,
+            ...defaults.physics, pmmPhysics: true, enabled: scene.physics !== 0, floorCollisionEnabled: scene.floor,
             gravityAcceleration: gravityAcceleration(scene.gravity.acceleration), gravityDirection: xyz(scene.gravity.direction),
         },
         viewport: {

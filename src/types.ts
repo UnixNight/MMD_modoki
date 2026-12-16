@@ -611,6 +611,10 @@ export interface ProjectLightingState {
     temperatureKelvin: number;
     lightColor?: ProjectRgbColor;
     pmmLighting?: boolean;
+    pmmShadows?: {
+        ground?: { brightness: number; blendEnabled: boolean };
+        keys: { frame: number; enabled: boolean }[];
+    };
     lightFlatStrength?: number;
     lightFlatColorInfluence?: number;
     shadowColor?: ProjectRgbColor;
@@ -665,6 +669,7 @@ export type MirroringFloorShape = "square" | "circle";
 
 export interface ProjectPhysicsState {
     enabled: boolean;
+    pmmPhysics?: boolean;
     floorCollisionEnabled?: boolean;
     simulationRateHz?: number;
     gravityAcceleration: number;

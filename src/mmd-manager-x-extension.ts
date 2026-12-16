@@ -29,6 +29,7 @@ import {
 import { stabilizeLargeThinLoadedMesh } from "./scene/mesh-render-stability";
 import { applyAccessoryCoplanarMaterialDepthBias } from "./scene/accessory-coplanar-depth-bias";
 import { setAccessoryMaterialFade } from "./scene/accessory-opacity";
+import { setPmmLightingMode } from "./render/pmm-material";
 import { getDefaultAccessoryToonTexture, loadXIntoScene } from "./x-file-loader";
 import type { ProjectModelMaterialShaderState, ProjectSerializedAccessoryTransformTrack } from "./types";
 import { createObjLoaderForLocalMaterialData, prepareLocalObjMaterialBundle } from "./shared/obj-local-materials";
@@ -1313,8 +1314,12 @@ function setAccessoryOpacity(entry: AccessoryEntry, opacity?: number): void {
 }
 
 function applyAccessoryShadowCasterState(host: XLoadHost, entry: AccessoryEntry): void {
-    const enabled = entry.contentKind === "mesh" && entry.castsShadow && (host.getShadowEnabled?.() ?? true);
+    const pmmX = host.pmmLighting && entry.kind === "x";
+    const enabled = entry.contentKind === "mesh" && entry.castsShadow && !(pmmX && entry.additiveBlend)
+        && (host.getShadowEnabled?.() ?? true);
     for (const mesh of entry.meshes) {
+        // MMD draws accessories with their shadow flag off through its unshadowed pass.
+        if (pmmX) mesh.receiveShadows = entry.castsShadow;
         if (enabled) {
             host.shadowGenerator.addShadowCaster(mesh, false);
         } else {
@@ -1400,21 +1405,30 @@ if (!mmdManagerProto.loadX) {
             if (!await window.electronAPI.fileExists(filePath)) throw new Error(`Unable to read X file: ${filePath}`);
             // Use the local asset URL so large files do not cross the Electron IPC bridge as a single copied value.
             const data = await Tools.LoadFileAsync(fileUrl, true);
-            const result = await loadXIntoScene(host.scene, data, new URL(".", fileUrl).href, options?.screenCaptureMode);
+            const result = await loadXIntoScene(host.scene, data, new URL(".", fileUrl).href, options?.screenCaptureMode, host.pmmLighting);
 
             if (result.meshes.length === 0) {
                 throw new Error("No mesh data found in X file");
             }
 
             if (host.pmmLighting || options?.additiveBlend) {
-                // X already has a separate emissive color. The loader's synthetic
-                // white ambient would saturate it under PMM project lighting.
                 for (const material of collectAccessoryMaterials(result.meshes)) {
-                    if (host.pmmLighting && material instanceof MmdStandardMaterial) material.ambientColor.set(0, 0, 0);
+                    if (host.pmmLighting && material instanceof MmdStandardMaterial) {
+                        // The PMM accessory shader derives ambient from the X diffuse color.
+                        material.ambientColor.set(0, 0, 0);
+                        setPmmLightingMode(material, "accessory");
+                    }
                     if (options?.additiveBlend) {
                         material.alphaMode = Constants.ALPHA_ADD;
                         material.transparencyMode = material.transparencyMode === Material.MATERIAL_ALPHATEST
                             ? Material.MATERIAL_ALPHATESTANDBLEND : Material.MATERIAL_ALPHABLEND;
+                    }
+                    if (host.pmmLighting && material instanceof MmdStandardMaterial
+                        && material.diffuseTexture?.hasAlpha && material.transparencyMode === Material.MATERIAL_ALPHABLEND) {
+                        // The D3D accessory pass rejects zero-alpha texels. A depth
+                        // prepass for a lamp must not occlude the stage behind it.
+                        material.transparencyMode = Material.MATERIAL_ALPHATESTANDBLEND;
+                        material.alphaCutOff = 1 / 255;
                     }
                 }
             }

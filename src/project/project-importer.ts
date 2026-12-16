@@ -1,4 +1,5 @@
 import { normalizeEnvironmentLightingRotation } from "../shared/environment-lighting-rotation";
+import { readPmmShadows, type PmmShadows } from "../scene/pmm-shadow-state";
 import { releaseWebGpuEffects } from "../render/material-effect-invalidation";
 import { normalizeRcSkyOcclusionSettings, type RcSkyOcclusionSettings } from "../render/rc-sky-occlusion-settings";
 import { normalizeRcSkyAmbientSettings, type RcSkyAmbientSettings } from "../render/rc-sky-ambient-settings";
@@ -158,6 +159,7 @@ type ProjectImportHost = {
     setRcDiffuseGiSettings?: (settings: Partial<RcDiffuseGiSettings>) => void;
     ambientIntensity: number;
     pmmLighting?: boolean;
+    pmmShadows?: PmmShadows;
     minimumDurationFrame?: number;
     lightColorTemperature: number;
     setLightColor(r: number, g: number, b: number): void;
@@ -209,6 +211,7 @@ type ProjectImportHost = {
     setSerializedEffectSceneTracks?: (data: unknown) => void;
     setPhysicsFloorCollisionEnabled(enabled: boolean): void;
     isPhysicsAvailable(): boolean;
+    pmmPhysics?: boolean;
     setPhysicsEnabled(enabled: boolean): void;
     dofEnabled: boolean;
     dofFocusDistanceMm: number;
@@ -475,7 +478,12 @@ export async function importProjectState(
     const lightDirectionY = readLightingDirectionComponent(data.lighting, "y");
     const lightDirectionZ = readLightingDirectionComponent(data.lighting, "z");
     host.clearProjectForImport();
+    host.pmmPhysics = data.physics.pmmPhysics === true;
     host.pmmLighting = data.lighting.pmmLighting === true;
+    host.pmmShadows = readPmmShadows(data.lighting);
+    // The renderer can draw while the remaining assets load. Compile the
+    // first PMM effects with the project's shadow samplers already selected.
+    if (host.pmmShadows) host.setShadowEnabled(Boolean(data.lighting.shadowEnabled));
     const end = data.scene.minimumDurationFrame;
     host.minimumDurationFrame = typeof end === "number" && Number.isSafeInteger(end) && end > 0 && end <= 9_999_999 ? end : 0;
     host.setMmdRenderOrderMode?.(normalizeMmdRenderOrderMode(data.scene.renderOrderMode));

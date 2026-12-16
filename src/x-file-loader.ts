@@ -540,6 +540,7 @@ async function resolveSceneTextureUrls(scene: Scene, rootUrl: string, parsed: XS
 }
 
 type XBuild = {
+    pmmLighting: boolean;
     meshes: Mesh[];
     nodes: TransformNode[];
     materials: Material[];
@@ -604,7 +605,11 @@ function buildMesh(scene: Scene, x: XMesh, parent: TransformNode | null, build: 
     if (!geometry.indices.length) return;
     if (!geometry.normals) {
         geometry.normals = new Float32Array(geometry.positions.length);
-        VertexData.ComputeNormals(geometry.positions, geometry.indices, geometry.normals);
+        // DirectX X faces keep their original winding. D3DX's generated normal
+        // uses (b-a) x (c-a), the opposite of Babylon's default cross product.
+        VertexData.ComputeNormals(geometry.positions, geometry.indices, geometry.normals, {
+            useRightHandedSystem: build.pmmLighting,
+        });
     }
 
     const name = x.name || "x_mesh";
@@ -677,8 +682,8 @@ function buildFrame(scene: Scene, f: XFrame, parent: TransformNode | null, build
     for (const c of f.frames) buildFrame(scene, c, node, build);
 }
 
-function buildScene(scene: Scene, parsed: XScene): XBuild {
-    const build: XBuild = { meshes: [], nodes: [], materials: [], cache: new Map() };
+function buildScene(scene: Scene, parsed: XScene, pmmLighting: boolean): XBuild {
+    const build: XBuild = { pmmLighting, meshes: [], nodes: [], materials: [], cache: new Map() };
     try {
         for (const m of parsed.root.meshes) buildMesh(scene, m, null, build);
         for (const f of parsed.root.frames) buildFrame(scene, f, null, build);
@@ -719,10 +724,11 @@ export async function loadXIntoScene(
     data: unknown,
     rootUrl: string,
     screenCaptureMode?: 1 | 2,
+    pmmLighting = false,
 ): Promise<ISceneLoaderAsyncResult & { pmmScreenCaptureMode?: 1 | 2 }> {
     const parsed = new XParser(new XTextReader(data)).parse();
     const screens = await resolveSceneTextureUrls(scene, rootUrl, parsed, screenCaptureMode);
-    const built = buildScene(scene, parsed);
+    const built = buildScene(scene, parsed, pmmLighting);
     const materials = [...built.cache].filter(([m]) => screens.has(m)).map(([, material]) => material);
     if (screenCaptureMode && materials.length) bindPmmScreen(scene, screenCaptureMode, built.meshes, materials);
     return {

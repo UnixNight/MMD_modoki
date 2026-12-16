@@ -1,4 +1,5 @@
 import { normalizeLuminousRadiance, type LuminousRadianceSettings } from "../render/luminous-radiance-settings";
+import type { PmmShadows } from "../scene/pmm-shadow-state";
 import { normalizeRcSkyOcclusionSettings, type RcSkyOcclusionSettings } from "../render/rc-sky-occlusion-settings";
 import { normalizeRcSkyAmbientSettings, type RcSkyAmbientSettings } from "../render/rc-sky-ambient-settings";
 import { normalizeRcDiffuseGiSettings, type RcDiffuseGiSettings } from "../render/rc-diffuse-gi-settings";
@@ -77,6 +78,7 @@ type ProjectExportHost = {
     getModelExternalParentKeyframes?: () => ProjectSerializedModelExternalParentTrack[];
     lightIntensity: number;
     pmmLighting?: boolean;
+    pmmShadows?: PmmShadows;
     minimumDurationFrame?: number;
     ambientIntensity: number;
     lightColorTemperature: number;
@@ -265,6 +267,7 @@ type ProjectExportHost = {
             boneName: string | null;
         } | null;
     };
+    pmmPhysics?: boolean;
     getPhysicsEnabled: () => boolean;
     getPhysicsFloorCollisionEnabled: () => boolean;
     getPhysicsSimulationRateHz: () => number;
@@ -473,6 +476,7 @@ export function exportProjectState(host: ProjectExportHost): MmdModokiProjectFil
             temperatureKelvin: host.lightColorTemperature,
             lightColor: host.getLightColor(),
             pmmLighting: host.pmmLighting || undefined,
+            pmmShadows: host.pmmLighting ? host.pmmShadows : undefined,
             lightFlatStrength: host.lightFlatStrength,
             lightFlatColorInfluence: host.lightFlatColorInfluence,
             shadowColor: host.getShadowColor(),
@@ -523,6 +527,7 @@ export function exportProjectState(host: ProjectExportHost): MmdModokiProjectFil
             backgroundMediaVisible: host.isBackgroundMediaVisible?.() ?? true,
         },
         physics: {
+            pmmPhysics: host.pmmPhysics || undefined,
             enabled: host.getPhysicsEnabled(),
             floorCollisionEnabled: host.getPhysicsFloorCollisionEnabled(),
             simulationRateHz: host.getPhysicsSimulationRateHz(),

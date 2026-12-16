@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { PNG } from "playwright-core/lib/utilsBundle";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -11,6 +12,22 @@ const tag = process.env.MMD_PMM_TAG;
 const filter = process.env.MMD_PMM_SAMPLE?.toLowerCase();
 const frames = (process.env.MMD_PMM_FRAMES ?? "0,130,134,300,324,395,502,590,615,700").split(",").map(Number);
 test.use({ trace: "off", screenshot: "off" });
+
+// At 615 the half-faded stage used to dither its shadow over the entire
+// face. Check a small, flat patch between the eyes and mouth, allowing
+// gradients and avoiding a pixel-perfect baseline tied to one GPU.
+function faceVariation(png) {
+    const { width, height, data } = PNG.sync.read(png);
+    let variation = 0, samples = 0;
+    for (let y = Math.floor(height * 0.456); y < height * 0.484; ++y) {
+        for (let x = Math.floor(width * 0.503); x < width * 0.523; ++x) {
+            const green = 4 * (y * width + x) + 1;
+            variation += Math.abs(data[green] - data[green + 4]);
+            samples++;
+        }
+    }
+    return variation / samples;
+}
 
 async function seek(page, frame) {
     const input = page.locator("#current-frame");
@@ -53,7 +70,8 @@ async function playback(page, key, output) {
         do {
             await new Promise(requestAnimationFrame);
             const frame = Number(current.value);
-            samples.push({ ms: Math.round(performance.now() - begin), frame });
+            const hair = window.mmdModokiE2e.getModelBoneRenderedPosition(2, "右髪６");
+            samples.push({ ms: Math.round(performance.now() - begin), frame, hair });
             const parent = window.mmdModokiE2e.getCameraExternalParent()?.boneName ?? null;
             if (parent !== cuts.at(-1)?.parent) cuts.push({ frame, parent });
             if (frame >= targets[0]) {
@@ -64,7 +82,7 @@ async function playback(page, key, output) {
             && performance.now() - begin < 45000);
         const { engine, fps, physicsBackend, isPlaying } = window.mmdModokiDiagnostics.dumpPerformanceSnapshot();
         return { engine, fps, physicsBackend, isPlaying, samples, captures, cuts };
-    }, key === "sample" ? [395] : key === "allstar" ? [502] : [134, 324, 590]);
+    }, key === "sample" ? [395, 487, 672] : key === "allstar" ? [502] : [134, 324, 590]);
     for (const { frame, png } of stats.captures) {
         await writeFile(join(output, `playing-${frame}.png`), Buffer.from(png.split(",")[1], "base64"));
     }
@@ -123,7 +141,11 @@ for (const [key, filename, models, accessories] of [
             expect(report.status, report.toasts.join("\n")).toContain("Project loaded");
             report.scene = await page.evaluate(() => {
                 const p = window.mmdModokiE2e.exportProjectState();
+                const shadow = window.mmdModokiE2e.getShadowRuntimeDiagnostics();
                 return {
+                    selfShadow: shadow.lightSamplingEnabled,
+                    shadowMode: shadow.effectiveMode,
+                    ground: p.lighting.pmmShadows?.ground,
                     frame: p.scene.currentFrame, timeline: p.scene.timelineTarget,
                     models: p.scene.models.map(m => m.path),
                     accessories: (p.accessories ?? []).map(a => a.path),
@@ -163,7 +185,9 @@ for (const [key, filename, models, accessories] of [
                 await page.locator('[data-menu-command="file.loadProject"]').click();
                 await expect(status).toHaveText("Project loaded", { timeout: 90_000 });
                 await expect(page.locator("#current-frame")).toHaveValue("615");
-                await page.locator("#render-canvas").screenshot({ path: join(output, "roundtrip-0615.png") });
+                const restoredFrame = await page.locator("#render-canvas").screenshot({ path: join(output, "roundtrip-0615.png") });
+                report.faceVariation = faceVariation(restoredFrame);
+                expect.soft(report.faceVariation).toBeLessThan(3);
                 report.restored = await page.evaluate(() => {
                     const p = window.mmdModokiE2e.exportProjectState();
                     return {
@@ -171,11 +195,13 @@ for (const [key, filename, models, accessories] of [
                         mode: p.accessories[0].pmmScreenCaptureMode,
                         opacity: p.keyframes.accessoryTransformAnimations[0].opacities,
                         parent: window.mmdModokiE2e.getCameraExternalParent()?.boneName,
+                        shadows: p.lighting.shadowEnabled, physics: p.physics.pmmPhysics,
                         end: p.scene.minimumDurationFrame,
                     };
                 });
                 expect.soft(report.restored).toEqual({
                     lights: 24, mode: 2, opacity: report.scene.stageOpacity, parent: "頭", end: 733,
+                    shadows: true, physics: true,
                 });
             }
             report.validation = await page.evaluate(() => window.mmdModokiE2e.getWebGpuValidationDiagnostics());
@@ -186,6 +212,13 @@ for (const [key, filename, models, accessories] of [
             expect.soft(report.scene.lamp).toBe("ﾎﾞｰﾝ04");
             expect.soft(report.scene.additive).toBe(24);
             expect.soft(report.scene.physics.gravityAcceleration).toBeCloseTo(98);
+            expect.soft(report.scene.physics.pmmPhysics).toBe(true);
+            const tips = report.playback.samples.map(s => s.hair);
+            expect.soft(tips.every(p => p && [p.x, p.y, p.z].every(Number.isFinite))).toBe(true);
+            expect.soft(tips.some(p => p && tips[0] && Math.abs(p.x - tips[0].x) > 0.1)).toBe(true);
+            expect.soft(report.scene.selfShadow).toBe(key !== "sample");
+            expect.soft(report.scene.ground).toEqual(key === "follow_camera" ? undefined
+                : { brightness: key === "sample" ? 0 : 1, blendEnabled: true });
             if (key === "follow_camera") {
                 expect.soft(report.playback.cuts.map(cut => cut.parent)).toEqual([null, "上半身", "頭"]);
                 const packed = report.scene.stageOpacity;
@@ -199,6 +232,7 @@ for (const [key, filename, models, accessories] of [
             expect.soft(report.playback.end.frame).toBe(733);
             expect.soft(report.playback.moved.slice(2)).toEqual(Array(models - 2).fill(true));
             expect.soft(report.validation.messages).toEqual([]);
+            expect.soft(report.console.filter(m => /GL_INVALID_OPERATION|Unable to compile effect/.test(m))).toEqual([]);
             expect.soft(report.dialogs).toEqual([]);
             expect(report.errors).toEqual([]);
         } catch (error) {

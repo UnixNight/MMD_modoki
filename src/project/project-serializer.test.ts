@@ -701,6 +701,11 @@ describe("exportProjectState", () => {
         expect(project.viewport.backgroundBlack).toBe(false);
     });
 
+    it("preserves PMM physics after saving in the native project format", () => {
+        expect(exportProjectState({ ...createHost(), pmmPhysics: true }).physics.pmmPhysics).toBe(true);
+        expect(exportProjectState(createHost()).physics.pmmPhysics).toBeUndefined();
+    });
+
     it("writes physics floor collision setting", () => {
         const project = exportProjectState({
             ...createHost(),
